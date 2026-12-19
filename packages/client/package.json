@@ -1,0 +1,1 @@
+{"name":"@dragflick/client","version":"0.0.1","private":true,"type":"module","scripts":{"dev":"vite --host","build":"vite build","preview":"vite preview --host"},"dependencies":{"@dragflick/shared":"*","@dragflick/sim":"*","three":"^0.187.0"}}

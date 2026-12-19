@@ -1,0 +1,179 @@
+:root {
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --home: #e8463c;
+  --away: #f5c542;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0b1d33;
+  color: #fff;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* HUD */
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#scoreboard {
+  position: absolute;
+  top: calc(8px + var(--safe-t));
+  left: calc(10px + var(--safe-l));
+  display: flex;
+  align-items: stretch;
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+#scoreboard > span { padding: 5px 9px; display: flex; align-items: center; }
+#scoreboard .team.home { background: var(--home); }
+#scoreboard .team.away { background: var(--away); color: #1a1a1a; }
+#scoreboard .score { background: #0e2440; min-width: 54px; justify-content: center; }
+#scoreboard .clock { background: rgba(14, 36, 64, 0.85); font-weight: 600; font-variant-numeric: tabular-nums; }
+#debug {
+  position: absolute;
+  top: calc(8px + var(--safe-t));
+  right: calc(10px + var(--safe-r));
+  font: 11px ui-monospace, monospace;
+  opacity: 0.7;
+  text-align: right;
+  white-space: pre;
+}
+
+/* Touch controls */
+#touch { position: fixed; inset: 0; }
+#stick-zone { position: absolute; left: 0; top: 0; bottom: 0; width: 50%; }
+#joystick {
+  position: absolute;
+  width: 130px;
+  height: 130px;
+  margin: -65px 0 0 -65px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.03));
+  pointer-events: none;
+  opacity: 0.45;
+  transition: opacity 0.12s;
+  left: calc(110px + var(--safe-l));
+  top: calc(100% - 110px - var(--safe-b));
+}
+#joystick.active { opacity: 1; transition: none; }
+#joystick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+
+#buttons {
+  position: absolute;
+  right: calc(22px + var(--safe-r));
+  bottom: calc(22px + var(--safe-b));
+  width: 190px;
+  height: 170px;
+}
+.btn {
+  position: absolute;
+  border: 0;
+  border-radius: 50%;
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  touch-action: none;
+  overflow: hidden;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4), inset 0 -3px 0 rgba(0, 0, 0, 0.25);
+  transition: transform 0.06s;
+}
+.btn.pressed { transform: scale(0.92); }
+.btn.big {
+  right: 0;
+  bottom: 0;
+  width: 104px;
+  height: 104px;
+  font-size: 18px;
+  background: linear-gradient(160deg, #ff6a3d, #d63a1f);
+}
+.btn.small {
+  left: 0;
+  bottom: 6px;
+  width: 72px;
+  height: 72px;
+  font-size: 11px;
+  background: linear-gradient(160deg, #3d8bff, #1f55d6);
+}
+.btn .charge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+/* No touch controls on devices without touch (keyboard / gamepad). */
+@media (hover: hover) and (pointer: fine) {
+  #touch { display: none; }
+  body.force-touch #touch { display: block; }
+}
+
+/* Portrait: ask to rotate */
+#rotate {
+  position: fixed;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: #0b1d33;
+  font-weight: 700;
+  z-index: 10;
+}
+#rotate .phone {
+  width: 46px;
+  height: 80px;
+  border: 4px solid #fff;
+  border-radius: 9px;
+  animation: rot 1.8s ease-in-out infinite;
+}
+@keyframes rot { 0%, 30% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+@media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+
+#loading {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  background: #0b1d33;
+  z-index: 20;
+  transition: opacity 0.4s;
+}
+#loading small { font-size: 12px; font-weight: 500; opacity: 0.6; letter-spacing: 0.1em; }
+#loading.gone { opacity: 0; pointer-events: none; }

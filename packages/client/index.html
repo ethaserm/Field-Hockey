@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1d33" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="DRAGFLICK" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <title>DRAGFLICK</title>
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <div id="hud">
+      <div id="scoreboard">
+        <span class="team home">HOME</span>
+        <span class="score">0 – 0</span>
+        <span class="team away">AWAY</span>
+        <span class="clock">Q1 15:00</span>
+      </div>
+      <div id="debug"></div>
+    </div>
+
+    <div id="touch">
+      <div id="stick-zone"></div>
+      <div id="joystick"><div id="joystick-knob"></div></div>
+      <div id="buttons">
+        <button id="btn-sprint" class="btn small">SPRINT</button>
+        <button id="btn-hit" class="btn big">HIT<span class="charge"></span></button>
+      </div>
+    </div>
+
+    <div id="rotate">
+      <div class="phone"></div>
+      <p>Turn your phone sideways</p>
+    </div>
+
+    <div id="loading">DRAGFLICK<small>loading…</small></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
