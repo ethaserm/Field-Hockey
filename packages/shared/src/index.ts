@@ -47,17 +47,37 @@ export const DT = 1 / TICK_RATE;
 
 export type TeamId = 0 | 1;
 
-/** One tick of intent from any controller: touch, keyboard, gamepad, AI or a remote player. */
+/** Team 0 attacks the +x goal, team 1 attacks the -x goal. */
+export const attackDir = (team: TeamId): 1 | -1 => (team === 0 ? 1 : -1);
+
+/** One tick of intent from any controller: touch, keyboard, gamepad, AI or a remote player.
+ *  Buttons are "held" flags; the sim acts on press and release edges. */
 export interface PlayerCommand {
-  /** Desired movement in world space, x and z in [-1, 1]. */
+  /** Desired movement in world space, x and z in [-1, 1]. Also the aim direction. */
   moveX: number;
   moveZ: number;
   sprint: boolean;
-  /** True while the hit button is held; the sim fires on release. */
-  hit: boolean;
+  /** Tap = push pass, hold = hit pass. */
+  pass: boolean;
+  /** Hold to charge a shot, release to strike. */
+  shoot: boolean;
+  /** Tap = chip, hold = aerial (overhead lift). */
+  lift: boolean;
+  /** Tap with the ball = drag it to the other side of the stick. */
+  skill: boolean;
 }
 
-export const emptyCommand = (): PlayerCommand => ({ moveX: 0, moveZ: 0, sprint: false, hit: false });
+export const emptyCommand = (): PlayerCommand => ({
+  moveX: 0,
+  moveZ: 0,
+  sprint: false,
+  pass: false,
+  shoot: false,
+  lift: false,
+  skill: false,
+});
+
+export type ChargeKind = 'pass' | 'shoot' | 'lift' | null;
 
 export interface PlayerState {
   id: number;
@@ -68,8 +88,13 @@ export interface PlayerState {
   vz: number;
   /** Facing angle in radians around +y, 0 = facing +x. */
   facing: number;
-  /** 0..1 hit charge while the hit button is held. */
+  /** 0..1 charge of the action button being held. */
   charge: number;
+  chargeKind: ChargeKind;
+  /** Which side of the stick the ball is on: 1 = forehand (right), -1 = reverse (left). */
+  ballSide: 1 | -1;
+  /** Seconds since this player last struck the ball (for the swing animation). */
+  sinceStrike: number;
 }
 
 export interface BallState {
@@ -81,8 +106,25 @@ export interface BallState {
   vz: number;
 }
 
+export type MatchPhase = 'play' | 'goal' | 'noGoal' | 'out';
+
 export interface SimSnapshot {
   tick: number;
   players: PlayerState[];
   ball: BallState;
+  /** Player id in possession, or -1. */
+  possessor: number;
+  score: [number, number];
+  phase: MatchPhase;
 }
+
+/** Things that happened during a tick, for sound, camera and UI effects. */
+export type SimEvent =
+  | { type: 'strike'; player: number; kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip'; speed: number; target: number }
+  | { type: 'trap'; player: number }
+  | { type: 'drag'; player: number }
+  | { type: 'bounce'; surface: 'backboard' | 'post' | 'board' | 'net' | 'player' | 'ground'; speed: number }
+  | { type: 'goal'; team: TeamId }
+  | { type: 'noGoal'; team: TeamId; reason: string }
+  | { type: 'out' }
+  | { type: 'restart' };

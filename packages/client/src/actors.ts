@@ -31,30 +31,58 @@ export class PlayerView {
       this.body.add(m);
     }
 
-    // Stick: shaft from the hands down to a hook just in front-right of the feet.
+    // Stick: a shaft of fixed length from the hands to the head, posed every frame.
     const stickMat = new THREE.MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.4 });
-    const stick = new THREE.Group();
-    const shaftLen = 0.95;
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, shaftLen, 6), stickMat);
-    shaft.position.y = shaftLen / 2;
-    const hook = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.035), stickMat);
-    hook.position.set(0.05, 0.02, 0);
-    stick.add(shaft, hook);
-    stick.position.set(0.55, 0.03, 0.18); // forehand side (+z is the right hand when facing +x)
-    stick.rotation.z = 0.75; // lean the shaft back towards the hands
-    stick.castShadow = true;
-    shaft.castShadow = true;
-    this.body.add(stick);
+    this.shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1, 6), stickMat);
+    this.shaft.castShadow = true;
+    this.hook = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.05, 0.04), stickMat);
+    this.hook.castShadow = true;
+    this.body.add(this.shaft, this.hook);
 
     this.root.add(this.body);
   }
 
-  update(s: PlayerState): void {
+  private readonly shaft: THREE.Mesh;
+  private readonly hook: THREE.Mesh;
+  private readonly head = new THREE.Vector3(0.75, 0.04, 0.3);
+  private readonly tmpTarget = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
+  private static readonly UP = new THREE.Vector3(0, 1, 0);
+  private static readonly ANCHOR = new THREE.Vector3(0.12, 1.02, 0.08);
+
+  update(s: PlayerState, dt: number): void {
     this.root.position.set(s.x, 0, s.z);
     this.root.rotation.y = s.facing;
     // A small run lean.
     const speed = Math.hypot(s.vx, s.vz);
     this.body.rotation.z = -Math.min(0.18, speed * 0.02);
+
+    // Where the stick head should be (local space: +x forward, +z right hand).
+    const side = s.ballSide;
+    const t = this.tmpTarget.set(0.76, 0.04, 0.3 * side);
+    if (s.chargeKind === 'lift') {
+      t.lerp(this.tmpDir.set(0.45, 0.02, 0.32 * side), s.charge);
+    } else if (s.chargeKind) {
+      // Backswing: the head rises behind the player as the strike charges.
+      const back = s.chargeKind === 'shoot' ? 1 : 0.7;
+      t.lerp(this.tmpDir.set(-0.2, 0.95, 0.6), s.charge * back);
+    }
+    let rate = 18;
+    if (s.sinceStrike < 0.28) {
+      // Follow-through after a strike.
+      const k = 1 - s.sinceStrike / 0.28;
+      t.lerp(this.tmpDir.set(1.05, 0.75, -0.15), k);
+      rate = 40;
+    }
+    this.head.lerp(t, 1 - Math.exp(-dt * rate));
+
+    // Shaft from the head towards the hands, always the same length.
+    const dir = this.tmpDir.copy(PlayerView.ANCHOR).sub(this.head).normalize();
+    const len = 0.98;
+    this.shaft.position.copy(this.head).addScaledVector(dir, len / 2);
+    this.shaft.quaternion.setFromUnitVectors(PlayerView.UP, dir);
+    this.shaft.scale.set(1, len, 1);
+    this.hook.position.copy(this.head);
   }
 }
 
@@ -126,5 +154,69 @@ export class BallView {
     // Fake roll so it looks alive.
     this.mesh.rotation.z -= (vx * dt) / r;
     this.mesh.rotation.x += (vz * dt) / r;
+  }
+}
+
+/** Flat arrow on the turf showing where a charged strike will go. */
+export class AimArrow {
+  readonly root = new THREE.Group();
+  private readonly shaft: THREE.Mesh;
+  private readonly tip: THREE.Mesh;
+  private readonly mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75, depthWrite: false });
+  private static readonly COLORS = { pass: 0x7dffb0, shoot: 0xffb07a, lift: 0x8fe6ff };
+
+  constructor() {
+    this.shaft = new THREE.Mesh(new THREE.PlaneGeometry(1, 0.16), this.mat);
+    this.shaft.rotation.x = -Math.PI / 2;
+    const tipShape = new THREE.Shape();
+    tipShape.moveTo(0, 0.32);
+    tipShape.lineTo(0.5, 0);
+    tipShape.lineTo(0, -0.32);
+    tipShape.closePath();
+    this.tip = new THREE.Mesh(new THREE.ShapeGeometry(tipShape), this.mat);
+    this.tip.rotation.x = -Math.PI / 2;
+    this.root.add(this.shaft, this.tip);
+    this.root.visible = false;
+  }
+
+  /** Show from (x, z) in direction (dx, dz) with `length` metres, or hide. */
+  update(kind: 'pass' | 'shoot' | 'lift' | null, x: number, z: number, dx: number, dz: number, length: number): void {
+    if (!kind) {
+      this.root.visible = false;
+      return;
+    }
+    this.root.visible = true;
+    this.mat.color.setHex(AimArrow.COLORS[kind]);
+    this.root.position.set(x, 0.03, z);
+    this.root.rotation.y = Math.atan2(-dz, dx);
+    this.shaft.scale.x = length;
+    this.shaft.position.x = 0.35 + length / 2;
+    this.tip.position.x = 0.35 + length;
+  }
+}
+
+/** Pulsing ring under the teammate a pass will go to. */
+export class TargetRing {
+  readonly root: THREE.Mesh;
+  private t = 0;
+
+  constructor() {
+    this.root = new THREE.Mesh(
+      new THREE.RingGeometry(0.6, 0.8, 28),
+      new THREE.MeshBasicMaterial({ color: 0x7dffb0, transparent: true, opacity: 0.85, depthWrite: false }),
+    );
+    this.root.rotation.x = -Math.PI / 2;
+    this.root.position.y = 0.025;
+    this.root.visible = false;
+  }
+
+  update(at: { x: number; z: number } | null, dt: number): void {
+    this.root.visible = !!at;
+    if (!at) return;
+    this.t += dt;
+    this.root.position.x = at.x;
+    this.root.position.z = at.z;
+    const s = 1 + Math.sin(this.t * 10) * 0.08;
+    this.root.scale.set(s, s, s);
   }
 }

@@ -12,7 +12,7 @@
     <link rel="icon" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>DRAGFLICK</title>
-    <meta name="claude:search" content="A 3D field hockey game prototype played in the browser, made for phones in landscape. Move a player around a to-scale blue hockey pitch with a touch joystick and hit the ball with a hold-to-charge HIT button. Early build of a football-sim style hockey game." />
+    <meta name="claude:search" content="A 3D field hockey game prototype played in the browser, made for phones in landscape. Move a player around a to-scale blue hockey pitch with a touch joystick and pass, shoot, lift and drag with touch buttons. Early build of a football-sim style hockey game." />
   </head>
   <body>
     <canvas id="game"></canvas>
@@ -20,19 +20,32 @@
     <div id="hud">
       <div id="scoreboard">
         <span class="team home">HOME</span>
-        <span class="score">0 – 0</span>
+        <span class="score" id="score">0 – 0</span>
         <span class="team away">AWAY</span>
         <span class="clock">Q1 15:00</span>
       </div>
-      <div id="debug"></div>
+      <div id="topright">
+        <div id="debug"></div>
+        <button id="btn-mute" class="icon" aria-label="Sound on or off">♪</button>
+        <button id="btn-tune" class="icon" aria-label="Tuning">⚙</button>
+      </div>
+      <div id="banner"><b></b><small></small></div>
+    </div>
+
+    <div id="tuning" hidden>
+      <div class="head"><b>Feel tuning</b><button id="tune-reset">Reset</button><button id="tune-close">Done</button></div>
+      <div id="tune-rows"></div>
     </div>
 
     <div id="touch">
       <div id="stick-zone"></div>
       <div id="joystick"><div id="joystick-knob"></div></div>
       <div id="buttons">
-        <button id="btn-sprint" class="btn small">SPRINT</button>
-        <button id="btn-hit" class="btn big">HIT<span class="charge"></span></button>
+        <button id="btn-sprint" class="btn sprint">SPRINT</button>
+        <button id="btn-pass" class="btn pass"><span class="charge"></span><span class="label">PASS</span></button>
+        <button id="btn-shoot" class="btn shoot"><span class="charge"></span><span class="label">SHOOT</span></button>
+        <button id="btn-lift" class="btn lift"><span class="charge"></span><span class="label">LIFT</span></button>
+        <button id="btn-skill" class="btn skill"><span class="label">SWITCH</span></button>
       </div>
     </div>
 

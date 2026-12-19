@@ -1,14 +1,29 @@
 import './style.css';
 import * as THREE from 'three';
-import { DT, HALF_LENGTH, HALF_WIDTH, type PlayerState, type SimSnapshot } from '@dragflick/shared';
+import {
+  DT,
+  HALF_LENGTH,
+  HALF_WIDTH,
+  emptyCommand,
+  type PlayerCommand,
+  type PlayerState,
+  type SimEvent,
+  type SimSnapshot,
+  type TeamId,
+} from '@dragflick/shared';
 import { Sim } from '@dragflick/sim';
 import { buildPitch } from './pitch';
-import { BallView, PlayerView, Selector } from './actors';
+import { AimArrow, BallView, PlayerView, Selector, TargetRing, TEAM_COLORS } from './actors';
 import { Input } from './input';
+import { Sfx } from './audio';
+import { initTuningPanel, loadTuning } from './tuning-panel';
 
-const CONTROLLED_ID = 9; // the home centre forward, next to the ball at push-back
+const HUMAN_TEAM: TeamId = 0;
+const PUSH_BACK_TAKER = 9; // the home centre forward, next to the ball at push-back
 
 async function start(): Promise<void> {
+  loadTuning();
+
   const canvas = document.getElementById('game') as HTMLCanvasElement;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -40,9 +55,13 @@ async function start(): Promise<void> {
 
   scene.add(buildPitch(renderer));
 
-  const sim = await Sim.create();
+  // Phase 1: only the home team can trap and carry the ball; the away team are
+  // obstacles until the AI arrives in Phase 3.
+  const sim = await Sim.create({ possessTeams: [HUMAN_TEAM] });
   const input = new Input();
+  const sfx = new Sfx();
 
+  let controlled = PUSH_BACK_TAKER;
   let prev: SimSnapshot = sim.snapshot();
   let curr: SimSnapshot = prev;
 
@@ -52,13 +71,14 @@ async function start(): Promise<void> {
     return v;
   });
   const selector = new Selector();
-  scene.add(selector.root);
   const ballView = new BallView();
-  scene.add(ballView.root);
+  const aimArrow = new AimArrow();
+  const targetRing = new TargetRing();
+  scene.add(selector.root, ballView.root, aimArrow.root, targetRing.root);
 
   // Broadcast camera: high on the near side, tracking a point between ball and player.
   const camTarget = new THREE.Vector3(0, 0, 0);
-  const camPos = new THREE.Vector3(0, 13, 21);
+  let shake = 0;
 
   const resize = () => {
     const w = window.innerWidth;
@@ -87,12 +107,97 @@ async function start(): Promise<void> {
     { once: true },
   );
 
+  // Top-right buttons.
+  const muteBtn = document.getElementById('btn-mute')!;
+  const syncMute = () => muteBtn.classList.toggle('off', sfx.muted);
+  syncMute();
+  muteBtn.addEventListener('click', () => {
+    sfx.setMuted(!sfx.muted);
+    syncMute();
+  });
+  let paused = false;
+  initTuningPanel((open) => (paused = open));
+
+  // Banner for goals, no-goals and outs.
+  const banner = document.getElementById('banner')!;
+  const bannerTitle = banner.querySelector('b')!;
+  const bannerSub = banner.querySelector('small')!;
+  let bannerTimer = 0;
+  const showBanner = (title: string, sub: string, color: string, seconds: number) => {
+    bannerTitle.textContent = title;
+    bannerTitle.style.color = color;
+    bannerSub.textContent = sub;
+    banner.classList.add('show');
+    bannerTimer = seconds;
+  };
+  const scoreEl = document.getElementById('score')!;
+  const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
+
+  let hitStop = 0;
+  let moveLock = false;
+  const handleEvent = (e: SimEvent) => {
+    switch (e.type) {
+      case 'strike':
+        sfx.strike(e.kind, e.speed);
+        if (e.kind === 'shot' && e.speed > 26) {
+          hitStop = 0.06;
+          shake = Math.max(shake, 0.12);
+        }
+        // Pass to a teammate: control goes with the ball (like FC). The receiver ignores the
+        // stick until you let go of it, so the thumb still aiming the pass doesn't run him away.
+        if (e.target >= 0 && curr.players[e.player].team === HUMAN_TEAM && e.player === controlled) {
+          controlled = e.target;
+          moveLock = true;
+        }
+        break;
+      case 'trap':
+        sfx.trap();
+        if (curr.players[e.player].team === HUMAN_TEAM) controlled = e.player;
+        break;
+      case 'drag':
+        sfx.drag();
+        break;
+      case 'bounce':
+        if (e.surface === 'backboard') {
+          sfx.backboard(e.speed);
+          shake = Math.max(shake, Math.min(0.5, e.speed / 50));
+        } else if (e.surface === 'post') {
+          sfx.post(e.speed);
+          shake = Math.max(shake, 0.2);
+        } else if (e.surface === 'board') sfx.board(e.speed);
+        else if (e.surface === 'net') sfx.net();
+        else sfx.thud(e.speed);
+        break;
+      case 'goal': {
+        const c = TEAM_COLORS[e.team].shirt;
+        showBanner('GOAL!', e.team === HUMAN_TEAM ? 'HOME score' : 'AWAY score', hex(c), 2.6);
+        sfx.whistle(true);
+        sfx.roar(1);
+        shake = Math.max(shake, 0.35);
+        break;
+      }
+      case 'noGoal':
+        showBanner('NO GOAL', e.reason, '#ffffff', 2);
+        sfx.whistle();
+        sfx.groan();
+        break;
+      case 'out':
+        showBanner('OUT', 'Ball out of play', '#ffffff', 1);
+        sfx.whistle();
+        break;
+      case 'restart':
+        if (curr.phase === 'play' && curr.ball.x === 0 && curr.ball.z === 0) controlled = PUSH_BACK_TAKER;
+        break;
+    }
+  };
+
   const debugEl = document.getElementById('debug')!;
   let accumulator = 0;
   let last = performance.now();
   let fpsFrames = 0;
   let fpsTime = 0;
-  let fps = 0;
+  let prevSkill = false;
+  let lastCmd: PlayerCommand = emptyCommand();
 
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
   const lerpAngle = (a: number, b: number, t: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
@@ -106,54 +211,113 @@ async function start(): Promise<void> {
   const frame = (now: number) => {
     const frameDt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    accumulator += frameDt;
+
+    if (hitStop > 0) hitStop -= frameDt;
+    else if (!paused) accumulator += frameDt;
 
     // Fixed-tick simulation; rendering interpolates between the last two ticks.
     while (accumulator >= DT) {
+      const cmd = input.read();
+      lastCmd = cmd;
+      // Switch player: the skill button when your team doesn't have the ball.
+      const hasBall = curr.possessor === controlled;
+      if (cmd.skill && !prevSkill && !hasBall) {
+        const next = sim.nearestToBall(HUMAN_TEAM, controlled);
+        if (next >= 0) controlled = next;
+      }
+      prevSkill = cmd.skill;
+      if (moveLock) {
+        if (Math.hypot(cmd.moveX, cmd.moveZ) < 0.3 || curr.possessor === controlled) moveLock = false;
+        else cmd.moveX = cmd.moveZ = 0;
+      }
+
       prev = curr;
-      sim.step(new Map([[CONTROLLED_ID, input.read()]]));
+      sim.step(new Map([[controlled, cmd]]));
       curr = sim.snapshot();
+      for (const e of sim.drainEvents()) handleEvent(e);
       accumulator -= DT;
     }
     const alpha = accumulator / DT;
 
-    let controlled: PlayerState = curr.players[CONTROLLED_ID];
+    let me: PlayerState = curr.players[controlled];
     for (let i = 0; i < curr.players.length; i++) {
       const s = interpPlayer(prev.players[i], curr.players[i], alpha);
-      playerViews[i].update(s);
-      if (i === CONTROLLED_ID) controlled = s;
+      playerViews[i].update(s, frameDt);
+      if (i === controlled) me = s;
     }
-    selector.update(controlled, frameDt);
-    input.showCharge(curr.players[CONTROLLED_ID].charge);
+    selector.update(me, frameDt);
+    const raw = curr.players[controlled];
+    input.showCharge(raw.chargeKind, raw.charge);
+    input.setSkillLabel(curr.possessor === controlled ? 'DRAG' : 'SWITCH');
 
     const bx = lerp(prev.ball.x, curr.ball.x, alpha);
     const by = lerp(prev.ball.y, curr.ball.y, alpha);
     const bz = lerp(prev.ball.z, curr.ball.z, alpha);
     ballView.update(bx, by, bz, curr.ball.vx, curr.ball.vz, frameDt);
 
+    // Aim arrow and pass target while a strike is charging.
+    let target: { x: number; z: number } | null = null;
+    if (raw.chargeKind) {
+      const m = Math.hypot(lastCmd.moveX, lastCmd.moveZ);
+      let dx = m > 0.2 ? lastCmd.moveX / m : Math.cos(raw.facing);
+      let dz = m > 0.2 ? lastCmd.moveZ / m : -Math.sin(raw.facing);
+      let length = 2 + raw.charge * 7;
+      if (raw.chargeKind === 'shoot') {
+        // Shots go at the goal: point the arrow there.
+        const gx = HALF_LENGTH;
+        const gz = Math.abs(lastCmd.moveZ) > 0.25 ? Math.max(-1, Math.min(1, lastCmd.moveZ * 1.3)) * 1.55 : -Math.sign(bz || 1) * 1.1;
+        const d = Math.hypot(gx - bx, gz - bz) || 1;
+        dx = (gx - bx) / d;
+        dz = (gz - bz) / d;
+        length = Math.min(d - 0.5, 3 + raw.charge * 9);
+      } else {
+        const tid = sim.findPassTarget(sim.players[controlled], dx, dz, raw.chargeKind === 'lift' ? 12 : 3, raw.chargeKind === 'lift' ? 60 : 50);
+        if (tid >= 0) {
+          const t = curr.players[tid];
+          target = { x: t.x, z: t.z };
+          const d = Math.hypot(t.x - bx, t.z - bz) || 1;
+          dx = (t.x - bx) / d;
+          dz = (t.z - bz) / d;
+          length = Math.max(1, d - 1.2);
+        }
+      }
+      aimArrow.update(raw.chargeKind, bx, bz, dx, dz, length);
+    } else {
+      aimArrow.update(null, 0, 0, 0, 0, 0);
+    }
+    targetRing.update(target, frameDt);
+
     // Camera follows a blend of ball and controlled player, clamped to the pitch.
-    const fx = Math.max(-HALF_LENGTH + 8, Math.min(HALF_LENGTH - 8, lerp(bx, controlled.x, 0.35)));
-    const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lerp(bz, controlled.z, 0.35)));
+    const fx = Math.max(-HALF_LENGTH + 8, Math.min(HALF_LENGTH - 8, lerp(bx, me.x, 0.35)));
+    const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lerp(bz, me.z, 0.35)));
     const k = 1 - Math.exp(-frameDt * 4);
     camTarget.x += (fx - camTarget.x) * k;
     camTarget.z += (fz - camTarget.z) * k;
-    camPos.set(camTarget.x, 13, camTarget.z + 21);
-    camera.position.copy(camPos);
-    camera.lookAt(camTarget.x, 0, camTarget.z - 1.5);
+    shake = Math.max(0, shake - frameDt * 1.2);
+    const sx = (Math.random() - 0.5) * shake;
+    const sy = (Math.random() - 0.5) * shake;
+    camera.position.set(camTarget.x + sx, 13 + sy, camTarget.z + 21);
+    camera.lookAt(camTarget.x + sx * 0.5, 0, camTarget.z - 1.5);
 
     sun.position.set(camTarget.x + 18, 40, camTarget.z + 14);
     sun.target.position.set(camTarget.x, 0, camTarget.z);
+
+    if (bannerTimer > 0) {
+      bannerTimer -= frameDt;
+      if (bannerTimer <= 0) banner.classList.remove('show');
+    }
+    scoreEl.textContent = `${curr.score[0]} – ${curr.score[1]}`;
 
     renderer.render(scene, camera);
 
     fpsFrames++;
     fpsTime += frameDt;
     if (fpsTime >= 0.5) {
-      fps = Math.round(fpsFrames / fpsTime);
+      const fps = Math.round(fpsFrames / fpsTime);
       fpsFrames = 0;
       fpsTime = 0;
-      const p = curr.players[CONTROLLED_ID];
-      debugEl.textContent = `${fps} fps  tick ${curr.tick}\nspeed ${Math.hypot(p.vx, p.vz).toFixed(1)} m/s  ball ${Math.hypot(curr.ball.vx, curr.ball.vz).toFixed(1)} m/s`;
+      const p = curr.players[controlled];
+      debugEl.textContent = `${fps} fps\n${Math.hypot(p.vx, p.vz).toFixed(1)} m/s · ball ${Math.hypot(curr.ball.vx, curr.ball.vz).toFixed(1)}`;
     }
 
     requestAnimationFrame(frame);
@@ -163,10 +327,18 @@ async function start(): Promise<void> {
   document.getElementById('loading')!.classList.add('gone');
 
   // Debug hook for automated checks (Playwright).
-  (window as unknown as { __game: unknown }).__game = { sim, get snapshot() { return curr; } };
+  (window as unknown as { __game: unknown }).__game = {
+    sim,
+    get snapshot() {
+      return curr;
+    },
+    get controlled() {
+      return controlled;
+    },
+  };
 }
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && import.meta.env.PROD && !location.hostname.endsWith('claudeusercontent.com')) {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
 }
 
