@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BALL, HALF_LENGTH, TICK_RATE, emptyCommand, type PlayerCommand, type SimEvent } from '@dragflick/shared';
-import { Sim, inCircle } from './index';
+import { BALL, HALF_LENGTH, HALF_WIDTH, PITCH, TICK_RATE, emptyCommand, type PlayerCommand, type SimEvent } from '@dragflick/shared';
+import { FIVE_METRES, Sim, inCircle, type SimOptions } from './index';
 
 const TAKER = 9; // home centre forward, next to the ball at push-back
 
@@ -19,13 +19,14 @@ const press = (sim: Sim, button: 'pass' | 'shoot' | 'lift', ticks: number, extra
   ...run(sim, 1, extra, id),
 ];
 
-/** Put the taker at (x, z) facing +x with the ball on his stick. */
-const setUp = async (x: number, z: number) => {
-  const sim = await Sim.create();
-  sim.placePlayer(TAKER, x, z, 0);
-  const sp = sim.stickPoint(sim.players[TAKER]);
+/** Put a player at (x, z) facing `facing` with the ball on their stick, and go live. */
+const setUp = async (x: number, z: number, id = TAKER, facing = 0, opts: SimOptions = {}) => {
+  const sim = await Sim.create(opts);
+  sim.placePlayer(id, x, z, facing);
+  const sp = sim.stickPoint(sim.players[id]);
   sim.resetBall(sp.x, sp.z);
   run(sim, 2);
+  sim.drainEvents();
   return sim;
 };
 
@@ -120,7 +121,10 @@ describe('Passing and shooting', () => {
     expect(sim.score).toEqual([1, 0]);
     expect(sim.phase).toBe('goal');
     run(sim, TICK_RATE * 4);
-    expect(sim.phase).toBe('play');
+    // The team that conceded pushes back.
+    expect(sim.phase).toBe('setPiece');
+    expect(sim.setPiece).toMatchObject({ kind: 'pushBack', team: 1, x: 0, z: 0 });
+    expect(sim.players[sim.possessor].state.team).toBe(1);
   });
 
   it('a shot from outside the circle does not count', async () => {
@@ -140,6 +144,103 @@ describe('Passing and shooting', () => {
       maxY = Math.max(maxY, sim.snapshot().ball.y);
     }
     expect(maxY).toBeGreaterThan(3);
+  });
+});
+
+describe('Match engine', () => {
+  it('starts with a push-back: opponents 5 m away, live once the ball is played', async () => {
+    const sim = await Sim.create();
+    expect(sim.phase).toBe('setPiece');
+    expect(sim.possessor).toBe(TAKER);
+    run(sim, 2);
+    for (const p of sim.players) {
+      if (p.state.team === 1) expect(Math.hypot(p.state.x, p.state.z)).toBeGreaterThanOrEqual(FIVE_METRES - 1e-6);
+    }
+    expect(sim.clock).toBe(sim.quarterSeconds); // clock waits for the push-back
+    const events = press(sim, 'pass', 3, { moveZ: -1 });
+    expect(events.some((e) => e.type === 'restart')).toBe(true);
+    expect(sim.phase).toBe('play');
+    run(sim, 30);
+    expect(sim.clock).toBeLessThan(sim.quarterSeconds);
+  });
+
+  it('ball over the sideline gives the other team a free hit on the line', async () => {
+    const sim = await setUp(0, HALF_WIDTH - 4, TAKER, -Math.PI / 2); // facing +z, towards the sideline
+    const events = [...press(sim, 'pass', 2, { moveZ: 1 }), ...run(sim, TICK_RATE * 3)];
+    const out = events.find((e) => e.type === 'out');
+    expect(out).toMatchObject({ award: 'freeHit', awardTeam: 1 });
+    expect(sim.phase).toBe('setPiece');
+    expect(sim.setPiece!.kind).toBe('freeHit');
+    expect(sim.setPiece!.z).toBeCloseTo(HALF_WIDTH - 0.25);
+    expect(sim.players[sim.possessor].state.team).toBe(1);
+    for (const p of sim.players) {
+      if (p.state.team === 0) {
+        expect(Math.hypot(p.state.x - sim.setPiece!.x, p.state.z - sim.setPiece!.z)).toBeGreaterThanOrEqual(FIVE_METRES - 1e-6);
+      }
+    }
+  });
+
+  it('attacker over the back-line: defenders get a 16-yard hit', async () => {
+    const sim = await setUp(HALF_LENGTH - 6, 12);
+    const events = [...press(sim, 'pass', 40, { moveX: 1 }), ...run(sim, TICK_RATE * 3)];
+    expect(events.find((e) => e.type === 'out')).toMatchObject({ award: 'sixteen', awardTeam: 1 });
+    expect(sim.setPiece).toMatchObject({ kind: 'sixteen', team: 1 });
+    expect(sim.setPiece!.x).toBeCloseTo(HALF_LENGTH - 14.63);
+  });
+
+  it('defender over their own back-line: attackers get a long corner', async () => {
+    // A away player (team 1, defends the +x goal) plays it over their own back-line.
+    const sim = await setUp(HALF_LENGTH - 6, 12, 14, 0);
+    const events = [...press(sim, 'pass', 40, { moveX: 1 }, 14), ...run(sim, TICK_RATE * 3)];
+    expect(events.find((e) => e.type === 'out')).toMatchObject({ award: 'longCorner', awardTeam: 0 });
+    expect(sim.setPiece!.x).toBeCloseTo(HALF_LENGTH - PITCH.line23);
+    expect(sim.players[sim.possessor].state.team).toBe(0);
+  });
+
+  it('an own goal without an attacking touch in the circle does not count', async () => {
+    const sim = await setUp(HALF_LENGTH - 9, 0, 14, 0);
+    sim.placePlayer(11, 0, 20); // move their keeper out of the way
+    const events = [...press(sim, 'pass', 40, { moveX: 1 }, 14), ...run(sim, TICK_RATE * 2)];
+    expect(events.some((e) => e.type === 'goal')).toBe(false);
+    expect(events.find((e) => e.type === 'noGoal')).toMatchObject({ award: 'longCorner', awardTeam: 0 });
+  });
+
+  it('runs four quarters with push-backs and blows for full time', async () => {
+    const sim = await setUp(-20, 0, TAKER, 0, { quarterSeconds: 2 });
+    const all: SimEvent[] = [];
+    for (let q = 1; q <= 4; q++) {
+      expect(sim.quarter).toBe(q);
+      // Take the push-back (if any) and let the clock run.
+      if (sim.phase === 'setPiece') {
+        const taker = sim.setPiece!.taker;
+        all.push(...press(sim, 'pass', 2, { moveZ: 1 }, taker));
+      }
+      all.push(...run(sim, TICK_RATE * 2.2));
+      if (q < 4) {
+        expect(sim.phase).toBe('break');
+        all.push(...run(sim, TICK_RATE * 4));
+        expect(sim.setPiece!.kind).toBe('pushBack');
+      }
+    }
+    expect(sim.phase).toBe('fullTime');
+    expect(all.filter((e) => e.type === 'quarterEnd')).toHaveLength(4);
+    expect(all.some((e) => e.type === 'fullTime')).toBe(true);
+    // Push-backs alternate: Q2 and Q3 away, Q4 home.
+    const pushBacks = all.filter((e) => e.type === 'setPiece' && e.kind === 'pushBack').map((e) => (e as { team: number }).team);
+    expect(pushBacks).toEqual([1, 1, 0]);
+    sim.resetMatch();
+    expect([sim.quarter, sim.score[0], sim.phase]).toEqual([1, 0, 'setPiece']);
+  });
+
+  it('a team without control takes its set pieces automatically', async () => {
+    const sim = await setUp(HALF_LENGTH - 9, 0, TAKER, 0, { possessTeams: [0] });
+    press(sim, 'shoot', 25);
+    let ticks = 0;
+    while (sim.phase !== 'setPiece' && ticks++ < TICK_RATE * 6) run(sim, 1);
+    expect(sim.setPiece).toMatchObject({ kind: 'pushBack', team: 1 });
+    const events = run(sim, TICK_RATE * 2);
+    expect(events.some((e) => e.type === 'restart')).toBe(true);
+    expect(sim.phase).toBe('play');
   });
 });
 

@@ -238,3 +238,37 @@ html, body {
 }
 #loading small { font-size: 12px; font-weight: 500; opacity: 0.6; letter-spacing: 0.1em; }
 #loading.gone { opacity: 0; pointer-events: none; }
+
+/* Full-time screen */
+#fulltime {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: rgba(6, 16, 30, 0.82);
+  backdrop-filter: blur(4px);
+  z-index: 5;
+  text-align: center;
+}
+#fulltime[hidden] { display: none; }
+#fulltime > small { font-weight: 900; letter-spacing: 0.3em; opacity: 0.8; }
+#fulltime .result { display: flex; align-items: center; gap: 18px; font-weight: 900; font-size: 20px; }
+#fulltime .result b { font-size: clamp(48px, 12vw, 96px); font-style: italic; }
+#fulltime .result .home { color: #e8463c; }
+#fulltime .result .away { color: #f5c542; }
+#ft-verdict { font-weight: 700; font-size: 18px; }
+#fulltime .lengths { display: flex; align-items: center; gap: 8px; font-size: 14px; opacity: 0.9; }
+#fulltime button {
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+#fulltime .lengths button.on { background: #fff; color: #0b1d33; }
+#fulltime button.primary { font-size: 20px; padding: 12px 34px; background: #e8463c; border-color: #e8463c; }

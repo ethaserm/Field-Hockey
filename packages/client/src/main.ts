@@ -9,6 +9,7 @@ import {
   type PlayerState,
   type SimEvent,
   type SimSnapshot,
+  type RestartKind,
   type TeamId,
 } from '@dragflick/shared';
 import { Sim } from '@dragflick/sim';
@@ -20,6 +21,14 @@ import { initTuningPanel, loadTuning } from './tuning-panel';
 
 const HUMAN_TEAM: TeamId = 0;
 const PUSH_BACK_TAKER = 9; // the home centre forward, next to the ball at push-back
+const QUARTER_KEY = 'dragflick.quarterSeconds';
+const TEAM_NAME = ['HOME', 'AWAY'];
+const RESTART_NAME: Record<RestartKind, string> = {
+  pushBack: 'PUSH-BACK',
+  freeHit: 'FREE HIT',
+  sixteen: '16-YARD HIT',
+  longCorner: 'LONG CORNER',
+};
 
 async function start(): Promise<void> {
   loadTuning();
@@ -54,10 +63,18 @@ async function start(): Promise<void> {
   scene.add(sun, sun.target);
 
   scene.add(buildPitch(renderer));
+  const fiveRing = new THREE.Mesh(
+    new THREE.RingGeometry(4.92, 5, 64),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false }),
+  );
+  fiveRing.rotation.x = -Math.PI / 2;
+  fiveRing.visible = false;
+  scene.add(fiveRing);
 
   // Phase 1: only the home team can trap and carry the ball; the away team are
   // obstacles until the AI arrives in Phase 3.
-  const sim = await Sim.create({ possessTeams: [HUMAN_TEAM] });
+  let quarterSeconds = Number(localStorage.getItem(QUARTER_KEY)) || 180;
+  const sim = await Sim.create({ possessTeams: [HUMAN_TEAM], quarterSeconds });
   const input = new Input();
   const sfx = new Sfx();
 
@@ -131,6 +148,40 @@ async function start(): Promise<void> {
     bannerTimer = seconds;
   };
   const scoreEl = document.getElementById('score')!;
+  const clockEl = document.getElementById('clock')!;
+  const clockText = (s: SimSnapshot) => {
+    if (s.phase === 'fullTime') return 'FT';
+    if (s.phase === 'break' && s.clock <= 0) return s.quarter === 2 ? 'HT' : `END Q${s.quarter}`;
+    // Shown as a real 15-minute hockey quarter, whatever the chosen length.
+    const t = Math.ceil((s.clock / s.quarterSeconds) * 900);
+    return `Q${s.quarter} ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+
+  // Full-time screen.
+  const ft = document.getElementById('fulltime')!;
+  const lengthButtons = [...ft.querySelectorAll<HTMLButtonElement>('.lengths button')];
+  const markLength = () => lengthButtons.forEach((b) => b.classList.toggle('on', Number(b.dataset.q) === quarterSeconds));
+  lengthButtons.forEach((b) =>
+    b.addEventListener('click', () => {
+      quarterSeconds = Number(b.dataset.q);
+      localStorage.setItem(QUARTER_KEY, String(quarterSeconds));
+      markLength();
+    }),
+  );
+  markLength();
+  const showFullTime = (score: [number, number]) => {
+    document.getElementById('ft-score')!.textContent = `${score[0]} – ${score[1]}`;
+    document.getElementById('ft-verdict')!.textContent =
+      score[0] > score[1] ? 'You win!' : score[0] < score[1] ? 'You lose' : 'A draw';
+    ft.hidden = false;
+  };
+  document.getElementById('ft-again')!.addEventListener('click', () => {
+    ft.hidden = true;
+    sim.resetMatch(quarterSeconds);
+    controlled = PUSH_BACK_TAKER;
+    curr = prev = sim.snapshot();
+    sim.drainEvents();
+  });
   const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
 
   let hitStop = 0;
@@ -182,11 +233,25 @@ async function start(): Promise<void> {
         sfx.groan();
         break;
       case 'out':
-        showBanner('OUT', 'Ball out of play', '#ffffff', 1);
+        showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3);
         sfx.whistle();
         break;
-      case 'restart':
-        if (curr.phase === 'play' && curr.ball.x === 0 && curr.ball.z === 0) controlled = PUSH_BACK_TAKER;
+      case 'setPiece':
+        // You take your own team's set pieces.
+        if (e.team === HUMAN_TEAM) {
+          controlled = e.taker;
+          moveLock = true;
+        }
+        break;
+      case 'quarterEnd': {
+        const title = e.quarter === 4 ? 'FULL TIME' : e.quarter === 2 ? 'HALF-TIME' : `END OF Q${e.quarter}`;
+        showBanner(title, `${curr.score[0]} – ${curr.score[1]}`, '#ffffff', 3);
+        sfx.whistle(true);
+        break;
+      }
+      case 'fullTime':
+        sfx.roar(0.7);
+        setTimeout(() => showFullTime(e.score), 2200);
         break;
     }
   };
@@ -307,6 +372,10 @@ async function start(): Promise<void> {
       if (bannerTimer <= 0) banner.classList.remove('show');
     }
     scoreEl.textContent = `${curr.score[0]} – ${curr.score[1]}`;
+    clockEl.textContent = clockText(curr);
+    // 5 m ring around the ball at set pieces.
+    fiveRing.visible = curr.phase === 'setPiece';
+    if (fiveRing.visible) fiveRing.position.set(curr.ball.x, 0.02, curr.ball.z);
 
     renderer.render(scene, camera);
 

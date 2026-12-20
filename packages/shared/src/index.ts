@@ -106,7 +106,19 @@ export interface BallState {
   vz: number;
 }
 
-export type MatchPhase = 'play' | 'goal' | 'noGoal' | 'out';
+/** play = ball live; setPiece = ball placed, waiting for the taker; goal/noGoal/out = dead ball
+ *  (banner showing); break = between quarters; fullTime = match over. */
+export type MatchPhase = 'play' | 'setPiece' | 'goal' | 'noGoal' | 'out' | 'break' | 'fullTime';
+
+export type RestartKind = 'pushBack' | 'freeHit' | 'sixteen' | 'longCorner';
+
+export interface SetPiece {
+  kind: RestartKind;
+  team: TeamId;
+  x: number;
+  z: number;
+  taker: number;
+}
 
 export interface SimSnapshot {
   tick: number;
@@ -116,6 +128,12 @@ export interface SimSnapshot {
   possessor: number;
   score: [number, number];
   phase: MatchPhase;
+  /** 1..4 */
+  quarter: number;
+  /** Sim seconds left in the quarter. */
+  clock: number;
+  quarterSeconds: number;
+  setPiece: SetPiece | null;
 }
 
 /** Things that happened during a tick, for sound, camera and UI effects. */
@@ -125,6 +143,11 @@ export type SimEvent =
   | { type: 'drag'; player: number }
   | { type: 'bounce'; surface: 'backboard' | 'post' | 'board' | 'net' | 'player' | 'ground'; speed: number }
   | { type: 'goal'; team: TeamId }
-  | { type: 'noGoal'; team: TeamId; reason: string }
-  | { type: 'out' }
-  | { type: 'restart' };
+  | { type: 'noGoal'; team: TeamId; reason: string; award: RestartKind; awardTeam: TeamId }
+  | { type: 'out'; award: RestartKind; awardTeam: TeamId }
+  /** Ball placed for a restart; `taker` has it. */
+  | { type: 'setPiece'; kind: RestartKind; team: TeamId; taker: number }
+  /** The set piece was taken: play is live again. */
+  | { type: 'restart' }
+  | { type: 'quarterEnd'; quarter: number }
+  | { type: 'fullTime'; score: [number, number] };

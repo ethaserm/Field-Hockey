@@ -22,7 +22,7 @@
         <span class="team home">HOME</span>
         <span class="score" id="score">0 – 0</span>
         <span class="team away">AWAY</span>
-        <span class="clock">Q1 15:00</span>
+        <span class="clock" id="clock">Q1 15:00</span>
       </div>
       <div id="topright">
         <div id="debug"></div>
@@ -30,6 +30,17 @@
         <button id="btn-tune" class="icon" aria-label="Tuning">⚙</button>
       </div>
       <div id="banner"><b></b><small></small></div>
+    </div>
+
+    <div id="fulltime" hidden>
+      <small>FULL TIME</small>
+      <div class="result"><span class="home">HOME</span><b id="ft-score">0 – 0</b><span class="away">AWAY</span></div>
+      <div id="ft-verdict"></div>
+      <div class="lengths">
+        <span>Quarter length</span>
+        <button data-q="120">2 min</button><button data-q="180">3 min</button><button data-q="300">5 min</button>
+      </div>
+      <button id="ft-again" class="primary">Play again</button>
     </div>
 
     <div id="tuning" hidden>
