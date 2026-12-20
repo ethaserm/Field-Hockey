@@ -27,7 +27,8 @@
       <div id="topright">
         <div id="debug"></div>
         <button id="btn-mute" class="icon" aria-label="Sound on or off">♪</button>
-        <button id="btn-tune" class="icon" aria-label="Tuning">⚙</button>
+        <button id="btn-help" class="icon" aria-label="How to play">?</button>
+        <button id="btn-tune" class="icon" aria-label="Settings">⚙</button>
       </div>
       <div id="banner"><b></b><small></small></div>
     </div>
@@ -48,20 +49,63 @@
     </div>
 
     <div id="tuning" hidden>
-      <div class="head"><b>Feel tuning</b><button id="tune-reset">Reset</button><button id="tune-close">Done</button></div>
+      <div class="head"><b>Settings</b><button id="tune-close">Done</button></div>
+      <h4>Match</h4>
       <div class="match">
         <span>Opponents</span>
         <button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button>
         <button id="tune-restart">Restart match</button>
       </div>
+      <h4>Controls</h4>
+      <div class="match">
+        <span>Assists</span>
+        <button data-assist="assisted">Assisted</button><button data-assist="semi">Semi</button><button data-assist="manual">Manual</button>
+      </div>
+      <p class="hint" id="assist-hint"></p>
+      <div class="row"><label for="s-btnsize">Button size</label><output id="o-btnsize"></output><input id="s-btnsize" type="range" min="0.75" max="1.35" step="0.05" /></div>
+      <div class="row"><label for="s-btnop">Button opacity</label><output id="o-btnop"></output><input id="s-btnop" type="range" min="0.3" max="1" step="0.05" /></div>
+      <label class="check"><input type="checkbox" id="c-lefty" /> Left-handed (buttons on the left, joystick on the right)</label>
+      <label class="check"><input type="checkbox" id="c-haptics" /> Vibration (Android phones)</label>
+      <h4>Feel tuning <button id="tune-reset">Reset</button></h4>
       <div id="tune-rows"></div>
+    </div>
+
+    <div id="help" hidden>
+      <div class="card">
+        <div class="top"><b class="title">How to play</b><button id="help-close" class="primary">Play</button></div>
+        <div class="cols">
+          <div>
+            <h4>Phone</h4>
+            <p><b>Joystick:</b> touch anywhere on the left half and slide</p>
+            <p><b>PASS:</b> tap = push pass, hold = hard hit pass. Aim with the joystick</p>
+            <p><b>SHOOT:</b> hold to power up, let go to shoot (inside the circle)</p>
+            <p><b>LIFT:</b> tap = chip, hold = aerial over everyone</p>
+            <p><b>DRAG:</b> pull the ball to your other side. Without the ball it's <b>SWITCH</b> (hold the joystick towards a teammate to pick them)</p>
+            <p><b>TACKLE:</b> PASS becomes TACKLE when they have the ball. Go in from the front</p>
+            <p><b>Swipe</b> on the right side: knock the ball ahead and sprint onto it (or switch player without the ball)</p>
+          </div>
+          <div>
+            <h4>Keyboard</h4>
+            <p><b>WASD / arrows</b> move · <b>Shift</b> sprint</p>
+            <p><b>J / Space</b> pass, tackle · <b>K</b> shoot · <b>L</b> lift</p>
+            <p><b>I / E / Q</b> drag, switch · <b>U</b> knock-on</p>
+            <p><b>H</b> this help · <b>`</b> settings</p>
+            <h4>Gamepad</h4>
+            <p><b>Left stick</b> move · <b>RT / RB</b> sprint</p>
+            <p><b>A</b> pass, tackle · <b>B</b> shoot · <b>Y</b> lift</p>
+            <p><b>X / LB</b> drag, switch · <b>Right stick flick</b> knock-on, or switch in that direction</p>
+          </div>
+        </div>
+        <p class="rules">Goals only count from inside the shooting circle. Sprinting tires you out: watch the ring around your player.</p>
+      </div>
     </div>
 
     <div id="touch">
       <div id="stick-zone"></div>
+      <div id="swipe-zone"></div>
       <div id="joystick"><div id="joystick-knob"></div></div>
       <div id="buttons">
-        <button id="btn-sprint" class="btn sprint">SPRINT</button>
+        <button id="btn-sprint" class="btn sprint"><span class="label">SPRINT</span></button>
         <button id="btn-pass" class="btn pass"><span class="charge"></span><span class="label">PASS</span></button>
         <button id="btn-shoot" class="btn shoot"><span class="charge"></span><span class="label">SHOOT</span></button>
         <button id="btn-lift" class="btn lift"><span class="charge"></span><span class="label">LIFT</span></button>

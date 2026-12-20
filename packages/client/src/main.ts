@@ -18,6 +18,7 @@ import { AimArrow, BallView, PlayerView, Selector, TargetRing, TEAM_COLORS } fro
 import { Input } from './input';
 import { Sfx } from './audio';
 import { initTuningPanel, loadTuning } from './tuning-panel';
+import { initControlSettings } from './settings';
 
 const HUMAN_TEAM: TeamId = 0;
 const PUSH_BACK_TAKER = 9; // the home centre forward, next to the ball at push-back
@@ -135,8 +136,31 @@ async function start(): Promise<void> {
     sfx.setMuted(!sfx.muted);
     syncMute();
   });
+  // Settings and help pause the match.
+  const controls = initControlSettings(input);
+  let settingsOpen = false;
+  const help = document.getElementById('help')!;
   let paused = false;
-  initTuningPanel((open) => (paused = open));
+  let helpOpen = false;
+  const updatePaused = () => (paused = settingsOpen || helpOpen);
+  initTuningPanel((open) => {
+    settingsOpen = open;
+    updatePaused();
+  });
+  const setHelp = (open: boolean) => {
+    helpOpen = open;
+    help.hidden = !open;
+    updatePaused();
+    if (!open) localStorage.setItem('dragflick.seenHelp', '1');
+  };
+  document.getElementById('btn-help')!.addEventListener('click', () => setHelp(!helpOpen));
+  document.getElementById('help-close')!.addEventListener('click', () => setHelp(false));
+  input.onKey = (code) => {
+    if (code === 'KeyH') setHelp(!helpOpen);
+    else if (code === 'Escape' && helpOpen) setHelp(false);
+  };
+  // First visit: show how to play.
+  if (!localStorage.getItem('dragflick.seenHelp')) setHelp(true);
 
   // Banner for goals, no-goals and outs.
   const banner = document.getElementById('banner')!;
@@ -204,11 +228,34 @@ async function start(): Promise<void> {
 
   /** The opponents won the ball: if you're far away, jump to the closest teammate (like FC). */
   const autoSwitch = () => {
+    if (!controls.autoSwitch()) return;
     const b = curr.ball;
     const me = curr.players[controlled];
     if (Math.hypot(me.x - b.x, me.z - b.z) < 10) return;
     const next = sim.nearestToBall(HUMAN_TEAM);
     if (next >= 0 && !sim.isKeeper(next)) controlled = next;
+  };
+
+  /** The outfield teammate most in direction (dx, dz) from the player you control. */
+  const switchToward = (dx: number, dz: number): number => {
+    const me = curr.players[controlled];
+    const m = Math.hypot(dx, dz) || 1;
+    let best = -1;
+    let bestScore = Infinity;
+    for (const p of curr.players) {
+      if (p.team !== HUMAN_TEAM || p.id === controlled || sim.isKeeper(p.id)) continue;
+      const ox = p.x - me.x;
+      const oz = p.z - me.z;
+      const d = Math.hypot(ox, oz) || 1;
+      const ang = Math.acos(Math.max(-1, Math.min(1, (ox * dx + oz * dz) / (d * m))));
+      if (ang > Math.PI / 3) continue;
+      const score = ang * 20 + d * 0.3;
+      if (score < bestScore) {
+        bestScore = score;
+        best = p.id;
+      }
+    }
+    return best;
   };
 
   let hitStop = 0;
@@ -236,6 +283,7 @@ async function start(): Promise<void> {
       case 'tackle':
         if (e.won) {
           sfx.trap();
+          if (curr.players[e.player].team === HUMAN_TEAM) input.buzz(25);
           shake = Math.max(shake, 0.08);
           if (curr.players[e.player].team === HUMAN_TEAM) controlled = e.player;
           else autoSwitch();
@@ -248,6 +296,9 @@ async function start(): Promise<void> {
         break;
       case 'drag':
         sfx.drag();
+        break;
+      case 'knock':
+        sfx.strike('push', 6);
         break;
       case 'bounce':
         if (e.surface === 'backboard') {
@@ -325,13 +376,27 @@ async function start(): Promise<void> {
     while (accumulator >= DT) {
       const cmd = input.read();
       lastCmd = cmd;
-      // Switch player: the skill button when your team doesn't have the ball.
+      // Switch player: the skill button when your team doesn't have the ball. Holding the
+      // stick picks the teammate in that direction; otherwise the one nearest the ball.
       const hasBall = curr.possessor === controlled;
       if (cmd.skill && !prevSkill && !hasBall) {
-        const next = sim.nearestToBall(HUMAN_TEAM, controlled);
+        const dirPick = Math.hypot(cmd.moveX, cmd.moveZ) > 0.5 ? switchToward(cmd.moveX, cmd.moveZ) : -1;
+        const next = dirPick >= 0 ? dirPick : sim.nearestToBall(HUMAN_TEAM, controlled);
         if (next >= 0) controlled = next;
       }
       prevSkill = cmd.skill;
+      // Swipe / right-stick flick: knock-on with the ball, switch in that direction without.
+      const flick = input.takeFlick();
+      if (flick) {
+        if (hasBall) {
+          cmd.knock = true;
+          cmd.moveX = flick.x;
+          cmd.moveZ = flick.z;
+        } else {
+          const next = switchToward(flick.x, flick.z);
+          if (next >= 0) controlled = next;
+        }
+      }
       if (moveLock) {
         if (Math.hypot(cmd.moveX, cmd.moveZ) < 0.3 || curr.possessor === controlled) moveLock = false;
         else cmd.moveX = cmd.moveZ = 0;

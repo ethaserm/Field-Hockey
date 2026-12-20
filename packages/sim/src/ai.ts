@@ -32,7 +32,7 @@ const LEVELS: Record<Difficulty, Level> = {
   hard: { think: 5, tackleRate: 0.07, aimNoise: 0.035, effort: 1, shotRange: 15 },
 };
 
-type Button = 'pass' | 'shoot' | 'lift' | 'skill';
+type Button = 'pass' | 'shoot' | 'lift' | 'skill' | 'knock';
 
 interface Memory {
   /** Button being held, and for how many more ticks. */
@@ -191,7 +191,7 @@ export class TeamAI {
         cmd = this.support(sim, p, ball, weHaveIt, lv);
       }
       // A button can't be pressed twice in a row without a release in between.
-      if (mustRelease) cmd.pass = cmd.shoot = cmd.lift = cmd.skill = false;
+      if (mustRelease) cmd.pass = cmd.shoot = cmd.lift = cmd.skill = cmd.knock = false;
       out.set(id, cmd);
     }
   }
@@ -459,7 +459,11 @@ export class TeamAI {
     const ml = Math.hypot(mx, mz) || 1;
     m.moveX = (mx / ml) * lv.effort;
     m.moveZ = (mz / ml) * lv.effort;
-    m.sprint = room > 8 && toGoal > 18;
+    m.sprint = room > 8 && toGoal > 18 && s.stamina > 0.2;
+    // Lots of grass ahead: knock it on and run onto it.
+    if (room > 12 && pressure > 6 && toGoal > 22 && this.rng() < 0.2) {
+      return this.startHold(m, 'knock', 1, m.moveX, m.moveZ);
+    }
     cmd.moveX = m.moveX;
     cmd.moveZ = m.moveZ;
     cmd.sprint = m.sprint;

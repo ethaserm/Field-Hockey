@@ -193,6 +193,7 @@ export class Sim {
     this.quarterSeconds = quarterSeconds;
     this.score = [0, 0];
     this.quarter = 1;
+    for (const p of this.players) p.state.stamina = 1;
     this.clock = this.quarterSeconds;
     this.beginSetPiece({ kind: 'pushBack', team: QUARTER_PUSHBACK[0], x: 0, z: 0 });
   }
@@ -214,7 +215,7 @@ export class Sim {
     this.surfaces.set(collider.handle, 'player');
     this.playerByCollider.set(collider.handle, id);
     return {
-      state: { id, team, x, z, vx: 0, vz: 0, facing, charge: 0, chargeKind: null, ballSide: 1, sinceStrike: 99 },
+      state: { id, team, x, z, vx: 0, vz: 0, facing, charge: 0, chargeKind: null, ballSide: 1, sinceStrike: 99, stamina: 1 },
       home: { x, z, facing },
       body,
       collider,
@@ -393,7 +394,13 @@ export class Sim {
       mx /= mag;
       mz /= mag;
     }
-    let maxSpeed = cmd.sprint ? PLAYER.sprintSpeed : PLAYER.jogSpeed;
+    // Sprinting costs stamina; a tired player can barely sprint.
+    const moving = Math.hypot(cmd.moveX, cmd.moveZ) > 0.3;
+    const sprinting = cmd.sprint && moving;
+    if (sprinting) s.stamina = Math.max(0, s.stamina - TUNING.staminaDrain * DT);
+    else s.stamina = Math.min(1, s.stamina + TUNING.staminaRegen * DT * (moving ? 1 : 1.6));
+    const fresh = clamp(s.stamina / 0.3, 0, 1);
+    let maxSpeed = sprinting ? PLAYER.jogSpeed + (PLAYER.sprintSpeed - PLAYER.jogSpeed) * (0.25 + 0.75 * fresh) : PLAYER.jogSpeed;
     if (carrying) maxSpeed *= TUNING.dribbleSpeed;
     if (s.chargeKind) maxSpeed *= 0.6; // set your feet to strike
     const tvx = mx * maxSpeed;
@@ -443,6 +450,24 @@ export class Sim {
       s.ballSide = s.ballSide === 1 ? -1 : 1;
       p.dragCooldown = 0.15;
       this.events.push({ type: 'drag', player: s.id });
+    }
+
+    // Knock-on: push the ball into space ahead and chase it.
+    if (cmd.knock && !p.prev.knock && carrying) {
+      const aim = this.aimOf(s, mx, mz, mag);
+      const b = this.ball.translation();
+      const sp = TUNING.knockSpeed + Math.max(0, s.vx * aim.x + s.vz * aim.z);
+      this.setPossessor(-1);
+      this.ball.setLinvel({ x: aim.x * sp, y: 0, z: aim.z * sp }, true);
+      this.touch(s.team, b.x, b.z);
+      if (this.phase === 'setPiece') this.setPieceTaken = true;
+      p.noTrapUntil = this.tick + 12;
+      // Burst after it.
+      const burst = Math.max(Math.hypot(s.vx, s.vz), PLAYER.jogSpeed);
+      s.vx = aim.x * burst;
+      s.vz = aim.z * burst;
+      this.events.push({ type: 'knock', player: s.id });
+      return;
     }
 
     // Pass without the ball, next to an opponent's ball: tackle.
@@ -896,6 +921,7 @@ export class Sim {
     if (this.phase === 'break') {
       this.quarter++;
       this.clock = this.quarterSeconds;
+      for (const p of this.players) p.state.stamina = Math.min(1, p.state.stamina + 0.4);
     }
     this.beginSetPiece(this.next);
     this.next = null;

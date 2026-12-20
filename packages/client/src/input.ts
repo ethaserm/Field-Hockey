@@ -6,31 +6,46 @@ import { emptyCommand, type ChargeKind, type PlayerCommand } from '@dragflick/sh
 
 const JOY_RADIUS = 55;
 
-type Button = 'pass' | 'shoot' | 'lift' | 'skill' | 'sprint';
+type Button = 'pass' | 'shoot' | 'lift' | 'skill' | 'sprint' | 'knock';
 
-const KEYS: Record<Button, string[]> = {
+export const KEYS: Record<Button, string[]> = {
   pass: ['KeyJ', 'Space'],
   shoot: ['KeyK'],
   lift: ['KeyL'],
-  skill: ['KeyI', 'KeyE'],
+  skill: ['KeyI', 'KeyE', 'KeyQ'],
   sprint: ['ShiftLeft', 'ShiftRight'],
+  knock: ['KeyU'],
 };
 
-/** Standard gamepad mapping: A pass, B shoot, Y lift, X skill/switch, LB switch, RT/RB sprint. */
+/** Standard gamepad mapping: A pass, B shoot, Y lift, X skill/switch, LB switch, RT/RB sprint.
+ *  The right stick flicks: knock-on with the ball, switch player without. */
 const PAD: Record<Button, number[]> = {
   pass: [0],
   shoot: [1],
   lift: [3],
   skill: [2, 4],
   sprint: [7, 5],
+  knock: [],
 };
+
+/** A directional flick (swipe or right stick), in world x/z. */
+export interface Flick {
+  x: number;
+  z: number;
+}
 
 export class Input {
   private joyId: number | null = null;
   private joyOrigin = { x: 0, y: 0 };
   private joyVec = { x: 0, y: 0 };
-  private readonly touch: Record<Button, boolean> = { pass: false, shoot: false, lift: false, skill: false, sprint: false };
+  private readonly touch: Record<Button, boolean> = { pass: false, shoot: false, lift: false, skill: false, sprint: false, knock: false };
   private readonly keys = new Set<string>();
+  private flick: Flick | null = null;
+  private rsWasOut = false;
+  /** Vibrate on button presses (Android; iPhones don't support it). */
+  haptics = true;
+  /** Called on key presses that aren't game controls (e.g. H for help). */
+  onKey: ((code: string) => void) | null = null;
 
   private readonly joystick = document.getElementById('joystick')!;
   private readonly knob = document.getElementById('joystick-knob')!;
@@ -40,6 +55,7 @@ export class Input {
 
   constructor() {
     this.bindJoystick();
+    this.bindSwipe();
     for (const b of ['pass', 'shoot', 'lift', 'skill', 'sprint'] as Button[]) {
       this.bindButton(`btn-${b}`, (v) => (this.touch[b] = v));
     }
@@ -51,6 +67,7 @@ export class Input {
 
     window.addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (!e.repeat) this.onKey?.(e.code);
       this.keys.add(e.code);
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     });
@@ -103,6 +120,41 @@ export class Input {
     zone.addEventListener('pointercancel', end);
   }
 
+  /** Swipe on the button side of the screen: a flick (knock-on with the ball, switch without). */
+  private bindSwipe(): void {
+    const zone = document.getElementById('swipe-zone')!;
+    const starts = new Map<number, { x: number; y: number; t: number; done: boolean }>();
+    zone.addEventListener('pointerdown', (e) => {
+      try {
+        zone.setPointerCapture(e.pointerId);
+      } catch {
+        /* not a live pointer (synthetic event) */
+      }
+      starts.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), done: false });
+    });
+    // Fires as soon as the finger has travelled far enough, quickly enough.
+    zone.addEventListener('pointermove', (e) => {
+      const s = starts.get(e.pointerId);
+      if (!s || s.done) return;
+      const dx = e.clientX - s.x;
+      const dy = e.clientY - s.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 40) return;
+      s.done = true;
+      if (performance.now() - s.t < 500) this.flick = { x: dx / d, z: dy / d };
+    });
+    const end = (e: PointerEvent) => starts.delete(e.pointerId);
+    zone.addEventListener('pointerup', end);
+    zone.addEventListener('pointercancel', end);
+  }
+
+  /** The flick since the last call, if any. */
+  takeFlick(): Flick | null {
+    const f = this.flick;
+    this.flick = null;
+    return f;
+  }
+
   private setKnob(dx: number, dy: number): void {
     this.knob.style.transform = `translate(${dx}px, ${dy}px)`;
   }
@@ -113,7 +165,7 @@ export class Input {
       el.setPointerCapture(e.pointerId);
       el.classList.add('pressed');
       set(true);
-      navigator.vibrate?.(8);
+      if (this.haptics) navigator.vibrate?.(8);
     };
     const up = () => {
       el.classList.remove('pressed');
@@ -143,7 +195,8 @@ export class Input {
 
     let gx = 0;
     let gz = 0;
-    const pad: Record<Button, boolean> = { pass: false, shoot: false, lift: false, skill: false, sprint: false };
+    const pad: Record<Button, boolean> = { pass: false, shoot: false, lift: false, skill: false, sprint: false, knock: false };
+    let rsOut = false;
     for (const gp of navigator.getGamepads?.() ?? []) {
       if (!gp) continue;
       const ax = gp.axes[0] ?? 0;
@@ -155,7 +208,15 @@ export class Input {
       for (const b of Object.keys(PAD) as Button[]) {
         pad[b] ||= PAD[b].some((i) => !!gp.buttons[i]?.pressed);
       }
+      const rx = gp.axes[2] ?? 0;
+      const ry = gp.axes[3] ?? 0;
+      const rm = Math.hypot(rx, ry);
+      if (rm > 0.7) {
+        rsOut = true;
+        if (!this.rsWasOut) this.flick = { x: rx / rm, z: ry / rm };
+      }
     }
+    this.rsWasOut = rsOut;
 
     cmd.moveX = kx + jx + gx;
     cmd.moveZ = kz + jz + gz;
@@ -178,6 +239,11 @@ export class Input {
 
   setSkillLabel(text: string): void {
     if (this.skillLabel.textContent !== text) this.skillLabel.textContent = text;
+  }
+
+  /** Buzz the phone (big moments). */
+  buzz(ms: number): void {
+    if (this.haptics) navigator.vibrate?.(ms);
   }
 
   setPassLabel(text: string): void {

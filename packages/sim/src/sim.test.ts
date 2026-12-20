@@ -246,6 +246,31 @@ describe('Match engine', () => {
   });
 });
 
+describe('Knock-on and stamina', () => {
+  it('knocks the ball ahead and the carrier runs onto it', async () => {
+    const sim = await setUp(-35, 20); // open grass
+    run(sim, 30, { moveX: 1 });
+    const events = run(sim, 2, { moveX: 1, knock: true });
+    expect(events.some((e) => e.type === 'knock')).toBe(true);
+    expect(sim.possessor).toBe(-1);
+    const b0 = sim.snapshot().ball.x;
+    run(sim, TICK_RATE * 1.5, { moveX: 1, sprint: true });
+    expect(sim.snapshot().ball.x - b0).toBeGreaterThan(4);
+    expect(sim.possessor).toBe(TAKER); // caught up with it
+  });
+
+  it('sprinting tires you out and you slow down', async () => {
+    const sim = await Sim.create();
+    const id = 3;
+    run(sim, TICK_RATE * 12, { moveX: 1, sprint: true }, id);
+    const p = sim.players[id].state;
+    expect(p.stamina).toBeLessThan(0.05);
+    expect(Math.hypot(p.vx, p.vz)).toBeLessThan(7);
+    run(sim, TICK_RATE * 5, {}, id);
+    expect(p.stamina).toBeGreaterThan(0.3);
+  });
+});
+
 describe('Tackling, keepers and AI', () => {
   it('a front-on tackle can win the ball', async () => {
     const sim = await setUp(-20, 0); // home taker carrying, facing +x

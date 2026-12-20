@@ -53,6 +53,13 @@ export const TUNING = {
   /** 0 = no pass assistance, 1 = strong auto-aim to teammates. */
   assist: 0.8,
 
+  // Knock-on and stamina
+  /** Speed the ball is knocked ahead at (m/s, on top of your own speed). */
+  knockSpeed: 6.5,
+  /** Stamina used per second of sprinting, and won back per second otherwise. */
+  staminaDrain: 0.11,
+  staminaRegen: 0.07,
+
   // Tackling
   /** How far from your stick head the carrier's ball can be for a tackle (m). */
   tackleReach: 1.3,

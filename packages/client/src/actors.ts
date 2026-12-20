@@ -104,12 +104,30 @@ export class Selector {
       new THREE.MeshBasicMaterial({ color: 0xffffff }),
     );
     this.arrow.rotation.x = Math.PI;
-    this.root.add(ring, this.arrow);
+    // Stamina arc just outside the ring (shown while it isn't full).
+    this.stamina = new THREE.Mesh(
+      new THREE.RingGeometry(0.76, 0.86, 48, 1, Math.PI / 2, Math.PI * 2),
+      new THREE.MeshBasicMaterial({ color: 0x5fe08a, transparent: true, opacity: 0.95, depthWrite: false }),
+    );
+    this.stamina.rotation.x = -Math.PI / 2;
+    this.stamina.position.y = 0.02;
+    this.root.add(ring, this.arrow, this.stamina);
   }
+
+  private readonly stamina: THREE.Mesh;
+  private shownStamina = 1;
 
   update(s: PlayerState, dt: number): void {
     this.t += dt;
     this.root.position.set(s.x, 0, s.z);
+    const st = Math.round(s.stamina * 50) / 50;
+    if (st !== this.shownStamina) {
+      this.shownStamina = st;
+      this.stamina.geometry.dispose();
+      this.stamina.geometry = new THREE.RingGeometry(0.76, 0.86, 48, 1, Math.PI / 2, Math.PI * 2 * Math.max(0.001, st));
+      (this.stamina.material as THREE.MeshBasicMaterial).color.set(st > 0.5 ? 0x5fe08a : st > 0.25 ? 0xffb340 : 0xff5040);
+    }
+    this.stamina.visible = st < 0.99;
     this.arrow.position.y = 2.35 + Math.sin(this.t * 5) * 0.08;
     this.arrow.rotation.y += dt * 2;
   }

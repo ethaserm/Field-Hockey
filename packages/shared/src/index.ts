@@ -65,6 +65,8 @@ export interface PlayerCommand {
   lift: boolean;
   /** Tap with the ball = drag it to the other side of the stick. */
   skill: boolean;
+  /** With the ball: knock it a few metres ahead in the move direction and burst after it. */
+  knock: boolean;
 }
 
 export const emptyCommand = (): PlayerCommand => ({
@@ -75,6 +77,7 @@ export const emptyCommand = (): PlayerCommand => ({
   shoot: false,
   lift: false,
   skill: false,
+  knock: false,
 });
 
 export type ChargeKind = 'pass' | 'shoot' | 'lift' | null;
@@ -95,6 +98,8 @@ export interface PlayerState {
   ballSide: 1 | -1;
   /** Seconds since this player last struck the ball (for the swing animation). */
   sinceStrike: number;
+  /** 0..1: sprinting uses it up, it comes back while jogging. */
+  stamina: number;
 }
 
 export interface BallState {
@@ -141,6 +146,7 @@ export type SimEvent =
   | { type: 'strike'; player: number; kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip'; speed: number; target: number }
   | { type: 'trap'; player: number }
   | { type: 'drag'; player: number }
+  | { type: 'knock'; player: number }
   | { type: 'tackle'; player: number; won: boolean }
   | { type: 'save'; player: number; speed: number }
   | { type: 'bounce'; surface: 'backboard' | 'post' | 'board' | 'net' | 'player' | 'ground'; speed: number }

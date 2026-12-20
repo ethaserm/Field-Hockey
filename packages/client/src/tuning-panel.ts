@@ -5,7 +5,6 @@ import { DEFAULT_TUNING, TUNING, type Tuning } from '@dragflick/sim';
 const STORE = 'dragflick.tuning.v1';
 
 const ROWS: Array<[keyof Tuning, string, number, number, number]> = [
-  ['assist', 'Pass assist', 0, 1, 0.05],
   ['dribbleDistance', 'Ball distance from body (m)', 0.5, 1.2, 0.01],
   ['dribbleSide', 'Ball distance to the side (m)', 0.1, 0.5, 0.01],
   ['dribbleLead', 'Knock-on when running', 0, 0.15, 0.005],
@@ -77,7 +76,8 @@ export function initTuningPanel(onOpenChange: (open: boolean) => void): void {
   document.getElementById('btn-tune')!.addEventListener('click', () => setOpen(!isOpen));
   document.getElementById('tune-close')!.addEventListener('click', () => setOpen(false));
   document.getElementById('tune-reset')!.addEventListener('click', () => {
-    Object.assign(TUNING, DEFAULT_TUNING);
+    const assist = TUNING.assist; // owned by the Assists setting
+    Object.assign(TUNING, DEFAULT_TUNING, { assist });
     save();
     render();
   });
