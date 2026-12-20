@@ -12,6 +12,7 @@ import {
   PLAYER,
   attackDir,
   emptyCommand,
+  type BallState,
   type ChargeKind,
   type MatchPhase,
   type PlayerCommand,
@@ -25,6 +26,7 @@ import {
 import { TUNING } from './tuning';
 
 export { TUNING, DEFAULT_TUNING, type Tuning } from './tuning';
+export { TeamAI, type Difficulty } from './ai';
 
 let rapierReady: Promise<void> | null = null;
 /** Loads the physics engine (WASM). Safe to call many times. */
@@ -65,7 +67,7 @@ const PLAYER_GROUPS = (GROUP_PLAYER << 16) | 0xffff;
 /** The player carrying the ball doesn't physically bump it (the stick steers it instead). */
 const CARRIER_GROUPS = (GROUP_PLAYER << 16) | (0xffff & ~GROUP_BALL);
 
-interface Player {
+export interface Player {
   state: PlayerState;
   home: { x: number; z: number; facing: number };
   body: RAPIER.RigidBody;
@@ -74,6 +76,8 @@ interface Player {
   /** No trapping before this tick (just struck or lost the ball). */
   noTrapUntil: number;
   dragCooldown: number;
+  /** No tackling before this tick. */
+  tackleUntil: number;
   /** A released action waiting briefly for the ball to arrive (first-time strike). */
   pending: { kind: Exclude<ChargeKind, null>; charge: number; aimX: number; aimZ: number; ticks: number } | null;
 }
@@ -110,6 +114,8 @@ export class Sim {
   tick = 0;
   readonly players: Player[] = [];
   possessor = -1;
+  /** Intended receiver of the pass in flight, or -1. */
+  passTarget = -1;
   score: [number, number] = [0, 0];
   phase: MatchPhase = 'play';
   quarter = 1;
@@ -126,6 +132,8 @@ export class Sim {
   /** Attacking team that has touched the ball inside the circle it attacks, since the ball entered it. */
   private circleTouch: TeamId | null = null;
   private readonly perTeam: number;
+  /** Tick the current carrier got the ball (a new carrier gets a moment before they can be tackled). */
+  private possessedAt = 0;
   private readonly playerByCollider = new Map<number, number>();
   private events: SimEvent[] = [];
   private readonly rng: () => number;
@@ -213,6 +221,7 @@ export class Sim {
       prev: emptyCommand(),
       noTrapUntil: 0,
       dragCooldown: 0,
+      tackleUntil: 0,
       pending: null,
     };
   }
@@ -284,6 +293,8 @@ export class Sim {
 
   private setPossessor(id: number): void {
     if (this.possessor === id) return;
+    this.passTarget = -1;
+    this.possessedAt = this.tick;
     if (this.possessor >= 0) this.players[this.possessor].collider.setCollisionGroups(PLAYER_GROUPS);
     this.possessor = id;
     if (id >= 0) {
@@ -315,13 +326,13 @@ export class Sim {
     return best;
   }
 
-  /** Teammate of `team` nearest the ball (for "switch player"). */
+  /** Outfield player of `team` nearest the ball (for "switch player"). */
   nearestToBall(team: TeamId, exclude = -1): number {
     const b = this.ball.translation();
     let best = -1;
     let bestD = Infinity;
     for (const p of this.players) {
-      if (p.state.team !== team || p.state.id === exclude) continue;
+      if (p.state.team !== team || p.state.id === exclude || this.isKeeper(p.state.id)) continue;
       const d = Math.hypot(p.state.x - b.x, p.state.z - b.z);
       if (d < bestD) {
         bestD = d;
@@ -343,9 +354,13 @@ export class Sim {
       this.stepPlayer(p, cmd, live);
       p.prev = { ...cmd };
     }
+    this.separatePlayers();
 
     if (this.phase === 'setPiece') this.updateSetPiece();
-    if (live) this.updatePossession();
+    if (live) {
+      this.updatePossession();
+      this.keeperSaves();
+    }
 
     this.applyTurfDrag();
 
@@ -428,6 +443,12 @@ export class Sim {
       s.ballSide = s.ballSide === 1 ? -1 : 1;
       p.dragCooldown = 0.15;
       this.events.push({ type: 'drag', player: s.id });
+    }
+
+    // Pass without the ball, next to an opponent's ball: tackle.
+    if (cmd.pass && !p.prev.pass && !carrying && this.tryTackle(p)) {
+      p.prev = { ...cmd };
+      return;
     }
 
     // Action buttons: press starts charging, release strikes.
@@ -578,6 +599,7 @@ export class Sim {
     if (this.possessor === s.id) this.setPossessor(-1);
     p.noTrapUntil = this.tick + 18;
     s.sinceStrike = 0;
+    this.passTarget = target;
     this.events.push({ type: 'strike', player: s.id, kind: eventKind, speed: Math.hypot(speed, vy), target });
   }
 
@@ -629,6 +651,18 @@ export class Sim {
         best = p.state.id;
       }
     }
+    if (best >= 0 && this.lastTouch && this.players[best].state.team !== this.lastTouch.team) {
+      // Cutting out an opponent's pass: a quick ball past the stick can beat you.
+      const p = this.players[best];
+      const rel = Math.hypot(v.x - p.state.vx, v.z - p.state.vz);
+      if (rel > TUNING.interceptEasySpeed) {
+        const chance = clamp(1 - (rel - TUNING.interceptEasySpeed) / 10, 0.2, 1) * (bestD < 0.35 ? 1 : 0.65);
+        if (this.rng() >= chance) {
+          p.noTrapUntil = this.tick + 10; // it's past them
+          best = -1;
+        }
+      }
+    }
     if (best >= 0) {
       const p = this.players[best];
       // Receive on whichever side the ball arrives.
@@ -667,6 +701,115 @@ export class Sim {
     // Bounces on the turf (raised balls landing).
     const vy = this.ball.linvel().y;
     if (preVy < -2 && vy > preVy + 1.5) this.events.push({ type: 'bounce', surface: 'ground', speed: -preVy });
+  }
+
+  /** Is a tackle possible right now (opponent carrying, ball near my stick, not on cooldown)? */
+  canTackle(p: Player): boolean {
+    if (this.possessor < 0 || this.tick < p.tackleUntil) return false;
+    if (this.tick - this.possessedAt < TUNING.tackleGrace * 60) return false;
+    const carrier = this.players[this.possessor];
+    if (carrier.state.team === p.state.team) return false;
+    const b = this.ball.translation();
+    const sp = this.stickPoint(p);
+    return Math.hypot(b.x - sp.x, b.z - sp.z) <= TUNING.tackleReach;
+  }
+
+  private tryTackle(p: Player): boolean {
+    if (!this.canTackle(p)) return false;
+    const carrier = this.players[this.possessor];
+    const b = this.ball.translation();
+    const sp = this.stickPoint(p);
+    const d = Math.hypot(b.x - sp.x, b.z - sp.z);
+    // Front-on tackles work best; from behind they rarely do.
+    const { fx, fz } = this.facingVec(carrier.state);
+    const ox = p.state.x - carrier.state.x;
+    const oz = p.state.z - carrier.state.z;
+    const om = Math.hypot(ox, oz) || 1;
+    const front = (ox * fx + oz * fz) / om;
+    const chance = clamp(TUNING.tackleChance + 0.2 * front - 0.35 * (d / TUNING.tackleReach) + 0.15, 0.08, 0.92);
+    p.tackleUntil = this.tick + Math.round(TUNING.tackleCooldown * 60);
+    const won = this.rng() < chance;
+    this.events.push({ type: 'tackle', player: p.state.id, won });
+    if (won) {
+      carrier.noTrapUntil = this.tick + 30;
+      const { rx, rz } = this.facingVec(p.state);
+      p.state.ballSide = (b.x - p.state.x) * rx + (b.z - p.state.z) * rz >= 0 ? 1 : -1;
+      this.setPossessor(p.state.id);
+      this.touch(p.state.team, b.x, b.z);
+    }
+    return true;
+  }
+
+  /** Players don't walk through each other. */
+  private separatePlayers(): void {
+    const minD = PLAYER.radius * 2 + 0.05;
+    const n = this.players.length;
+    for (let i = 0; i < n; i++) {
+      const a = this.players[i].state;
+      for (let j = i + 1; j < n; j++) {
+        const c = this.players[j].state;
+        const dx = c.x - a.x;
+        const dz = c.z - a.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= minD * minD) continue;
+        const d = Math.sqrt(d2) || 1e-3;
+        const push = (minD - d) / 2;
+        const ux = d2 > 1e-8 ? dx / d : 1;
+        const uz = d2 > 1e-8 ? dz / d : 0;
+        a.x -= ux * push;
+        a.z -= uz * push;
+        c.x += ux * push;
+        c.z += uz * push;
+      }
+    }
+    for (const p of this.players) p.body.setNextKinematicTranslation({ x: p.state.x, y: PLAYER.height / 2, z: p.state.z });
+  }
+
+  /** Is this player a goalkeeper? (The first player of each team.) */
+  isKeeper(id: number): boolean {
+    return this.perTeam > 1 && id % this.perTeam === 0;
+  }
+
+  /** Seconds since the current set piece was set up. */
+  get setPieceAge(): number {
+    return this.setPieceTime;
+  }
+
+  /** Keepers reach further than their body: block, kick or glove away shots near them. */
+  private keeperSaves(): void {
+    if (this.possessor >= 0) return;
+    const b = this.ball.translation();
+    const v = this.ball.linvel();
+    const speed = Math.hypot(v.x, v.y, v.z);
+    if (speed < 8 || b.y > 1.8) return;
+    for (const p of this.players) {
+      if (!this.isKeeper(p.state.id) || this.tick < p.noTrapUntil) continue;
+      const own = -attackDir(p.state.team); // direction of the goal they guard
+      if (v.x * own < 3) continue;
+      const d = Math.hypot(b.x - p.state.x, b.z - p.state.z);
+      if (d > 1.2) continue;
+      // One chance per shot.
+      p.noTrapUntil = this.tick + 20;
+      const chance = clamp(1.05 - d * 0.55 - (b.y > 1 ? 0.2 : 0) - Math.max(0, speed - 30) * 0.01, 0.25, 0.95);
+      if (this.rng() >= chance) continue;
+      const side = this.rng() < 0.5 ? -1 : 1;
+      this.ball.setLinvel({ x: -v.x * 0.3, y: Math.min(3, speed * 0.08), z: v.z * 0.35 + side * (2 + this.rng() * 4) }, true);
+      this.touch(p.state.team, b.x, b.z);
+      this.events.push({ type: 'save', player: p.state.id, speed });
+      return;
+    }
+  }
+
+  /** Ball position and velocity. */
+  ballState(): BallState {
+    const t = this.ball.translation();
+    const v = this.ball.linvel();
+    return { x: t.x, y: t.y, z: t.z, vx: v.x, vy: v.y, vz: v.z };
+  }
+
+  /** Team of the last player to touch the ball, or null. */
+  get lastTouchTeam(): TeamId | null {
+    return this.lastTouch?.team ?? null;
   }
 
   /** Record a touch for out-of-play and goal rules. */

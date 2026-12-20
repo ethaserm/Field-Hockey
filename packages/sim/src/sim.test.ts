@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BALL, HALF_LENGTH, HALF_WIDTH, PITCH, TICK_RATE, emptyCommand, type PlayerCommand, type SimEvent } from '@dragflick/shared';
-import { FIVE_METRES, Sim, inCircle, type SimOptions } from './index';
+import { FIVE_METRES, Sim, TUNING, DEFAULT_TUNING, TeamAI, inCircle, type SimOptions } from './index';
 
 const TAKER = 9; // home centre forward, next to the ball at push-back
 
@@ -116,6 +116,7 @@ describe('Passing and shooting', () => {
 
   it('a charged shot from inside the circle scores', async () => {
     const sim = await setUp(HALF_LENGTH - 9, 0);
+    sim.placePlayer(11, 0, 20); // keeper out of the way: this tests the rules, not the keeper
     const events = [...press(sim, 'shoot', 25), ...run(sim, TICK_RATE * 2)];
     expect(events.some((e) => e.type === 'goal')).toBe(true);
     expect(sim.score).toEqual([1, 0]);
@@ -129,6 +130,7 @@ describe('Passing and shooting', () => {
 
   it('a shot from outside the circle does not count', async () => {
     const sim = await setUp(HALF_LENGTH - 20, 0);
+    sim.placePlayer(11, 0, 20); // keeper out of the way: this tests the rules, not the keeper
     const events = [...press(sim, 'shoot', 30), ...run(sim, TICK_RATE * 2)];
     expect(events.some((e) => e.type === 'goal')).toBe(false);
     expect(events.some((e) => e.type === 'noGoal')).toBe(true);
@@ -241,6 +243,72 @@ describe('Match engine', () => {
     const events = run(sim, TICK_RATE * 2);
     expect(events.some((e) => e.type === 'restart')).toBe(true);
     expect(sim.phase).toBe('play');
+  });
+});
+
+describe('Tackling, keepers and AI', () => {
+  it('a front-on tackle can win the ball', async () => {
+    const sim = await setUp(-20, 0); // home taker carrying, facing +x
+    const b = sim.snapshot().ball;
+    sim.placePlayer(20, b.x + 1.4, b.z, Math.PI); // away player facing him
+    run(sim, 60); // past the new-carrier grace
+    TUNING.tackleChance = 1;
+    try {
+      // Even a perfect tackle isn't certain: allow a few tries (each after the cooldown).
+      const events: SimEvent[] = [];
+      for (let i = 0; i < 4 && sim.possessor === TAKER; i++) events.push(...run(sim, 2, { pass: true }, 20), ...run(sim, 40));
+      expect(events.some((e) => e.type === 'tackle' && e.won)).toBe(true);
+      expect(sim.possessor).toBe(20);
+    } finally {
+      Object.assign(TUNING, DEFAULT_TUNING);
+    }
+  });
+
+  it('the keeper saves a shot struck straight at them', async () => {
+    let saves = 0;
+    for (let seed = 1; seed <= 6; seed++) {
+      const sim = await setUp(HALF_LENGTH - 9, 0, TAKER, 0, { seed });
+      sim.placePlayer(11, HALF_LENGTH - 1.2, -0.9, Math.PI); // keeper on the near post side the shot goes to
+      const events = [...press(sim, 'shoot', 20), ...run(sim, TICK_RATE)];
+      if (events.some((e) => e.type === 'save')) saves++;
+      sim.dispose();
+    }
+    expect(saves).toBeGreaterThan(0);
+  });
+
+  it('the AI shoots when it has the ball in the circle', async () => {
+    const sim = await setUp(-(HALF_LENGTH - 9), 2, 20, Math.PI); // away player near the home goal
+    const ai = new TeamAI(1, 'hard');
+    const events: SimEvent[] = [];
+    for (let i = 0; i < TICK_RATE * 2; i++) {
+      const cmds = new Map<number, PlayerCommand>();
+      ai.update(sim, cmds);
+      sim.step(cmds);
+      events.push(...sim.drainEvents());
+    }
+    expect(events.some((e) => e.type === 'strike' && e.kind === 'shot' && e.player === 20)).toBe(true);
+  });
+
+  it('AI vs AI plays a whole match without getting stuck', async () => {
+    const sim = await Sim.create({ quarterSeconds: 25, seed: 5 });
+    const ai = [new TeamAI(0, 'normal', 1), new TeamAI(1, 'normal', 2)];
+    const strikes = [0, 0];
+    let stuck = 0;
+    let maxStuck = 0;
+    for (let i = 0; i < TICK_RATE * 200 && sim.phase !== 'fullTime'; i++) {
+      const cmds = new Map<number, PlayerCommand>();
+      ai[0].update(sim, cmds);
+      ai[1].update(sim, cmds);
+      sim.step(cmds);
+      for (const e of sim.drainEvents()) if (e.type === 'strike') strikes[sim.players[e.player].state.team]++;
+      stuck = sim.phase === 'setPiece' ? stuck + 1 : 0;
+      maxStuck = Math.max(maxStuck, stuck);
+    }
+    expect(sim.phase).toBe('fullTime');
+    expect(maxStuck).toBeLessThan(TICK_RATE * 3);
+    expect(strikes[0]).toBeGreaterThan(10);
+    expect(strikes[1]).toBeGreaterThan(10);
+    for (const p of sim.players) expect(Number.isFinite(p.state.x) && Number.isFinite(p.state.z)).toBe(true);
   });
 });
 

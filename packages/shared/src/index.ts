@@ -57,7 +57,7 @@ export interface PlayerCommand {
   moveX: number;
   moveZ: number;
   sprint: boolean;
-  /** Tap = push pass, hold = hit pass. */
+  /** Tap = push pass, hold = hit pass. Without the ball, near an opponent's ball: tackle. */
   pass: boolean;
   /** Hold to charge a shot, release to strike. */
   shoot: boolean;
@@ -141,6 +141,8 @@ export type SimEvent =
   | { type: 'strike'; player: number; kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip'; speed: number; target: number }
   | { type: 'trap'; player: number }
   | { type: 'drag'; player: number }
+  | { type: 'tackle'; player: number; won: boolean }
+  | { type: 'save'; player: number; speed: number }
   | { type: 'bounce'; surface: 'backboard' | 'post' | 'board' | 'net' | 'player' | 'ground'; speed: number }
   | { type: 'goal'; team: TeamId }
   | { type: 'noGoal'; team: TeamId; reason: string; award: RestartKind; awardTeam: TeamId }

@@ -12,7 +12,7 @@ import {
   type RestartKind,
   type TeamId,
 } from '@dragflick/shared';
-import { Sim } from '@dragflick/sim';
+import { Sim, TeamAI, type Difficulty } from '@dragflick/sim';
 import { buildPitch } from './pitch';
 import { AimArrow, BallView, PlayerView, Selector, TargetRing, TEAM_COLORS } from './actors';
 import { Input } from './input';
@@ -22,6 +22,7 @@ import { initTuningPanel, loadTuning } from './tuning-panel';
 const HUMAN_TEAM: TeamId = 0;
 const PUSH_BACK_TAKER = 9; // the home centre forward, next to the ball at push-back
 const QUARTER_KEY = 'dragflick.quarterSeconds';
+const DIFFICULTY_KEY = 'dragflick.difficulty';
 const TEAM_NAME = ['HOME', 'AWAY'];
 const RESTART_NAME: Record<RestartKind, string> = {
   pushBack: 'PUSH-BACK',
@@ -71,10 +72,12 @@ async function start(): Promise<void> {
   fiveRing.visible = false;
   scene.add(fiveRing);
 
-  // Phase 1: only the home team can trap and carry the ball; the away team are
-  // obstacles until the AI arrives in Phase 3.
   let quarterSeconds = Number(localStorage.getItem(QUARTER_KEY)) || 180;
-  const sim = await Sim.create({ possessTeams: [HUMAN_TEAM], quarterSeconds });
+  let difficulty = (localStorage.getItem(DIFFICULTY_KEY) as Difficulty | null) ?? 'normal';
+  if (!['easy', 'normal', 'hard'].includes(difficulty)) difficulty = 'normal';
+  const sim = await Sim.create({ quarterSeconds, seed: (Date.now() >>> 0) % 100000 });
+  // The AI runs the away team, and your teammates when you're not controlling them.
+  const ai = [new TeamAI(0, difficulty, 11), new TeamAI(1, difficulty, 29)];
   const input = new Input();
   const sfx = new Sfx();
 
@@ -169,20 +172,44 @@ async function start(): Promise<void> {
     }),
   );
   markLength();
+  const diffButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-d]')];
+  const markDifficulty = () => diffButtons.forEach((b) => b.classList.toggle('on', b.dataset.d === difficulty));
+  diffButtons.forEach((b) =>
+    b.addEventListener('click', () => {
+      difficulty = b.dataset.d as Difficulty;
+      localStorage.setItem(DIFFICULTY_KEY, difficulty);
+      ai[1].difficulty = difficulty;
+      ai[0].difficulty = difficulty;
+      markDifficulty();
+    }),
+  );
+  markDifficulty();
+  const restartMatch = () => {
+    ft.hidden = true;
+    sim.resetMatch(quarterSeconds);
+    ai.forEach((a) => a.reset());
+    controlled = PUSH_BACK_TAKER;
+    curr = prev = sim.snapshot();
+    sim.drainEvents();
+  };
+  document.getElementById('tune-restart')!.addEventListener('click', restartMatch);
   const showFullTime = (score: [number, number]) => {
     document.getElementById('ft-score')!.textContent = `${score[0]} – ${score[1]}`;
     document.getElementById('ft-verdict')!.textContent =
       score[0] > score[1] ? 'You win!' : score[0] < score[1] ? 'You lose' : 'A draw';
     ft.hidden = false;
   };
-  document.getElementById('ft-again')!.addEventListener('click', () => {
-    ft.hidden = true;
-    sim.resetMatch(quarterSeconds);
-    controlled = PUSH_BACK_TAKER;
-    curr = prev = sim.snapshot();
-    sim.drainEvents();
-  });
+  document.getElementById('ft-again')!.addEventListener('click', restartMatch);
   const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
+
+  /** The opponents won the ball: if you're far away, jump to the closest teammate (like FC). */
+  const autoSwitch = () => {
+    const b = curr.ball;
+    const me = curr.players[controlled];
+    if (Math.hypot(me.x - b.x, me.z - b.z) < 10) return;
+    const next = sim.nearestToBall(HUMAN_TEAM);
+    if (next >= 0 && !sim.isKeeper(next)) controlled = next;
+  };
 
   let hitStop = 0;
   let moveLock = false;
@@ -204,6 +231,20 @@ async function start(): Promise<void> {
       case 'trap':
         sfx.trap();
         if (curr.players[e.player].team === HUMAN_TEAM) controlled = e.player;
+        else autoSwitch();
+        break;
+      case 'tackle':
+        if (e.won) {
+          sfx.trap();
+          shake = Math.max(shake, 0.08);
+          if (curr.players[e.player].team === HUMAN_TEAM) controlled = e.player;
+          else autoSwitch();
+        } else sfx.thud(4);
+        break;
+      case 'save':
+        sfx.thud(e.speed);
+        sfx.roar(0.45);
+        shake = Math.max(shake, 0.2);
         break;
       case 'drag':
         sfx.drag();
@@ -297,7 +338,11 @@ async function start(): Promise<void> {
       }
 
       prev = curr;
-      sim.step(new Map([[controlled, cmd]]));
+      const cmds = new Map<number, PlayerCommand>();
+      ai[0].update(sim, cmds, controlled);
+      ai[1].update(sim, cmds);
+      cmds.set(controlled, cmd);
+      sim.step(cmds);
       curr = sim.snapshot();
       for (const e of sim.drainEvents()) handleEvent(e);
       accumulator -= DT;
@@ -314,6 +359,8 @@ async function start(): Promise<void> {
     const raw = curr.players[controlled];
     input.showCharge(raw.chargeKind, raw.charge);
     input.setSkillLabel(curr.possessor === controlled ? 'DRAG' : 'SWITCH');
+    const theyHaveIt = curr.possessor >= 0 && curr.players[curr.possessor].team !== HUMAN_TEAM;
+    input.setPassLabel(theyHaveIt ? 'TACKLE' : 'PASS');
 
     const bx = lerp(prev.ball.x, curr.ball.x, alpha);
     const by = lerp(prev.ball.y, curr.ball.y, alpha);

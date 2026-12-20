@@ -4,13 +4,19 @@ A polished 3D field hockey game for the browser (mobile first). See [PLAN.md](PL
 
 **Play:** https://ethaserm.github.io/Field-Hockey/ (auto-deploys on every push)
 
-## Controls (Phase 0)
+## Controls
 
 | | Phone | Keyboard | Gamepad |
 |---|---|---|---|
-| Move | Joystick (touch anywhere on the left half) | WASD / arrows | Left stick |
+| Move / aim | Joystick (touch anywhere on the left half) | WASD / arrows | Left stick |
 | Sprint | SPRINT | Shift | RT / RB |
-| Hit | HIT (tap = push, hold = power) | Space / J | A |
+| Pass | PASS (tap = push, hold = hit) | Space / J | A |
+| Tackle (they have the ball) | TACKLE (same button) | Space / J | A |
+| Shoot | SHOOT (hold for power, release) | K | B |
+| Lift | LIFT (tap = chip, hold = aerial) | L | Y |
+| Drag / switch player | DRAG with the ball, SWITCH without | I / E | X / LB |
+
+The ⚙ button sets the opponents' difficulty, restarts the match, and has feel sliders.
 
 On iPhone: Safari → Share → **Add to Home Screen** for fullscreen. Add `?touch` to the URL to see the touch buttons on a PC.
 
@@ -21,7 +27,7 @@ packages/
   shared/  constants (pitch to FIH scale), types, PlayerCommand
   sim/     pure TS game simulation: fixed 60 Hz ticks, Rapier physics, no rendering
   client/  Three.js rendering, input, HUD, PWA
-  server/  headless sim runner (becomes the Colyseus multiplayer server in Phase 5)
+  server/  headless AI vs AI match runner (becomes the Colyseus multiplayer server in Phase 5)
 ```
 
 ## Commands
@@ -32,5 +38,5 @@ npm run dev        # http://localhost:5190 (also on your Wi-Fi network)
 npm test           # sim tests
 npm run typecheck
 npm run build
-npm run headless   # run the sim in Node with no graphics
+npm run headless -- 90 normal 1   # AI vs AI match in Node: quarter seconds, difficulty, seed
 ```

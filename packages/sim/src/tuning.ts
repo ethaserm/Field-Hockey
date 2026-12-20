@@ -18,6 +18,8 @@ export const TUNING = {
   /** Lose the ball if it gets this far from the stick (m). */
   loseDistance: 1.4,
   /** Balls arriving faster than this relative speed can't be trapped (m/s). */
+  /** Below this ball speed (m/s), cutting out an opponent's pass always works. */
+  interceptEasySpeed: 6,
   trapSpeed: 18,
   /** Running speed multiplier while carrying the ball. */
   dribbleSpeed: 0.93,
@@ -50,6 +52,16 @@ export const TUNING = {
   liftMaxRange: 50,
   /** 0 = no pass assistance, 1 = strong auto-aim to teammates. */
   assist: 0.8,
+
+  // Tackling
+  /** How far from your stick head the carrier's ball can be for a tackle (m). */
+  tackleReach: 1.3,
+  /** Base tackle success chance (front-on, at close range). */
+  tackleChance: 0.45,
+  /** Seconds a player who just got the ball can't be tackled. */
+  tackleGrace: 0.6,
+  /** Seconds before you can tackle again after a miss. */
+  tackleCooldown: 0.6,
 
   // Ball
   ballDamping: 0.35,

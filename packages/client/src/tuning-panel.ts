@@ -19,6 +19,8 @@ const ROWS: Array<[keyof Tuning, string, number, number, number]> = [
   ['pushMax', 'Push pass max speed', 10, 25, 0.5],
   ['hitPassMax', 'Hit pass max speed', 18, 40, 0.5],
   ['shotMax', 'Shot max speed', 25, 50, 0.5],
+  ['tackleChance', 'Tackle success', 0.1, 0.9, 0.05],
+  ['tackleReach', 'Tackle reach (m)', 0.8, 2, 0.05],
   ['shotLift', 'Shot rise at full power', 0, 10, 0.25],
   ['shotSpread', 'Shot inaccuracy (deg)', 0, 6, 0.25],
   ['ballDamping', 'Ball slow-down (air + turf)', 0.05, 1, 0.01],

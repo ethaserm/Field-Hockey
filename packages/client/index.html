@@ -12,7 +12,7 @@
     <link rel="icon" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>DRAGFLICK</title>
-    <meta name="claude:search" content="A 3D field hockey game prototype played in the browser, made for phones in landscape. Move a player around a to-scale blue hockey pitch with a touch joystick and pass, shoot, lift and drag with touch buttons. Early build of a football-sim style hockey game." />
+    <meta name="claude:search" content="A 3D field hockey game prototype played in the browser, made for phones in landscape. Play a full four-quarter match against AI opponents on a to-scale blue hockey pitch, with a touch joystick and pass, shoot, lift, tackle and drag buttons. Early build of a football-sim style hockey game." />
   </head>
   <body>
     <canvas id="game"></canvas>
@@ -36,6 +36,10 @@
       <small>FULL TIME</small>
       <div class="result"><span class="home">HOME</span><b id="ft-score">0 – 0</b><span class="away">AWAY</span></div>
       <div id="ft-verdict"></div>
+      <div class="lengths diffs">
+        <span>Opponents</span>
+        <button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button>
+      </div>
       <div class="lengths">
         <span>Quarter length</span>
         <button data-q="120">2 min</button><button data-q="180">3 min</button><button data-q="300">5 min</button>
@@ -45,6 +49,11 @@
 
     <div id="tuning" hidden>
       <div class="head"><b>Feel tuning</b><button id="tune-reset">Reset</button><button id="tune-close">Done</button></div>
+      <div class="match">
+        <span>Opponents</span>
+        <button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button>
+        <button id="tune-restart">Restart match</button>
+      </div>
       <div id="tune-rows"></div>
     </div>
 

@@ -270,5 +270,11 @@ html, body {
   border-radius: 8px;
   padding: 6px 12px;
 }
-#fulltime .lengths button.on { background: #fff; color: #0b1d33; }
+#fulltime .lengths button.on, #fulltime .diffs button.on { background: #fff; color: #0b1d33; }
 #fulltime button.primary { font-size: 20px; padding: 12px 34px; background: #e8463c; border-color: #e8463c; }
+
+#tuning .match { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 0 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.15); }
+#tuning .match span { opacity: 0.85; margin-right: 4px; }
+#tuning .match button { border: 0; border-radius: 8px; padding: 7px 10px; background: rgba(255, 255, 255, 0.12); color: #fff; font-weight: 700; }
+#tuning .match button.on { background: #fff; color: #0b1d33; }
+#tuning .match #tune-restart { margin-left: auto; background: #e8463c; }

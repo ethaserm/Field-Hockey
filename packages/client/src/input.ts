@@ -36,6 +36,7 @@ export class Input {
   private readonly knob = document.getElementById('joystick-knob')!;
   private readonly fills: Record<'pass' | 'shoot' | 'lift', HTMLElement>;
   private readonly skillLabel = document.querySelector<HTMLElement>('#btn-skill .label')!;
+  private readonly passLabel = document.querySelector<HTMLElement>('#btn-pass .label')!;
 
   constructor() {
     this.bindJoystick();
@@ -177,5 +178,9 @@ export class Input {
 
   setSkillLabel(text: string): void {
     if (this.skillLabel.textContent !== text) this.skillLabel.textContent = text;
+  }
+
+  setPassLabel(text: string): void {
+    if (this.passLabel.textContent !== text) this.passLabel.textContent = text;
   }
 }
