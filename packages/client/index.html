@@ -54,7 +54,25 @@
       <p>Turn your phone sideways</p>
     </div>
 
-    <div id="loading">DRAGFLICK<small>loading…</small></div>
+    <div id="loading">DRAGFLICK<small id="loading-msg">loading…</small></div>
+    <script>
+      // Show start-up problems on the loading screen instead of hanging (helps on phones with no console).
+      (function () {
+        var msg = document.getElementById('loading-msg');
+        var show = function (text) {
+          var el = document.getElementById('loading');
+          if (el && !el.classList.contains('gone') && msg) msg.textContent = text;
+        };
+        window.addEventListener('error', function (e) {
+          show('Could not start: ' + (e.message || 'script error') + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : ''));
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          show('Could not start: ' + ((e.reason && e.reason.message) || e.reason));
+        });
+        setTimeout(function () { show('Still loading… (first load is about 2 MB; on a slow connection give it a moment)'); }, 8000);
+        setTimeout(function () { show('This is taking too long. Try reloading the page. iOS ' + ((navigator.userAgent.match(/OS (\d+[_\d]*)/) || [])[1] || '?').replace(/_/g, '.')); }, 30000);
+      })();
+    </script>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

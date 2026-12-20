@@ -2,7 +2,7 @@
 
 A polished 3D field hockey game for the browser (mobile first). See [PLAN.md](PLAN.md) for the full plan.
 
-**Play:** https://ethaserm.github.io/field-hockey/ (auto-deploys on every push)
+**Play:** https://ethaserm.github.io/Field-Hockey/ (auto-deploys on every push)
 
 ## Controls (Phase 0)
 
