@@ -92,16 +92,17 @@ export class Selector {
   private readonly arrow: THREE.Mesh;
   private t = 0;
 
-  constructor() {
+  /** `color`: white for you; other people in an online match get their team colour. */
+  constructor(color = 0xffffff, private readonly showStamina = true) {
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.55, 0.7, 32),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false }),
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.02;
     this.arrow = new THREE.Mesh(
       new THREE.ConeGeometry(0.22, 0.4, 3),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      new THREE.MeshBasicMaterial({ color }),
     );
     this.arrow.rotation.x = Math.PI;
     // Stamina arc just outside the ring (shown while it isn't full).
@@ -127,7 +128,7 @@ export class Selector {
       this.stamina.geometry = new THREE.RingGeometry(0.76, 0.86, 48, 1, Math.PI / 2, Math.PI * 2 * Math.max(0.001, st));
       (this.stamina.material as THREE.MeshBasicMaterial).color.set(st > 0.5 ? 0x5fe08a : st > 0.25 ? 0xffb340 : 0xff5040);
     }
-    this.stamina.visible = st < 0.99;
+    this.stamina.visible = this.showStamina && st < 0.99;
     this.arrow.position.y = 2.35 + Math.sin(this.t * 5) * 0.08;
     this.arrow.rotation.y += dt * 2;
   }

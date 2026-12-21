@@ -12,7 +12,7 @@
     <link rel="icon" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <title>DRAGFLICK</title>
-    <meta name="claude:search" content="A 3D field hockey game prototype played in the browser, made for phones in landscape. Play a full four-quarter match against AI opponents on a to-scale blue hockey pitch, with a touch joystick and pass, shoot, lift, tackle and drag buttons. Early build of a football-sim style hockey game." />
+    <meta name="claude:search" content="A 3D field hockey game prototype played in the browser, made for phones in landscape. Play a full four-quarter match against AI opponents on a to-scale blue hockey pitch, with a touch joystick and pass, shoot, lift, tackle and drag buttons. Host or join an online match with a four-letter code to play a friend head to head or on the same team against the AI. Early build of a football-sim style hockey game." />
   </head>
   <body>
     <canvas id="game"></canvas>
@@ -26,6 +26,8 @@
       </div>
       <div id="topright">
         <div id="debug"></div>
+        <span id="net-pill" hidden></span>
+        <button id="btn-online" class="pill-btn" aria-label="Play online">ONLINE</button>
         <button id="btn-mute" class="icon" aria-label="Sound on or off">♪</button>
         <button id="btn-help" class="icon" aria-label="How to play">?</button>
         <button id="btn-tune" class="icon" aria-label="Settings">⚙</button>
@@ -46,6 +48,36 @@
         <button data-q="120">2 min</button><button data-q="180">3 min</button><button data-q="300">5 min</button>
       </div>
       <button id="ft-again" class="primary">Play again</button>
+      <p id="ft-wait" hidden>Waiting for the host to start the next match…</p>
+    </div>
+
+    <div id="online" hidden>
+      <div class="card">
+        <div class="top"><b class="title">Play online</b><button id="on-close">Close</button></div>
+        <p id="on-note" class="note"></p>
+
+        <section id="on-menu">
+          <div class="row"><label for="on-name">Your name</label><input id="on-name" maxlength="16" autocomplete="nickname" placeholder="Player" /></div>
+          <h4>Host a match</h4>
+          <div class="btns">
+            <button data-host="versus" class="primary">Versus <small>you against them</small></button>
+            <button data-host="coop" class="primary alt">Co-op <small>same team against the AI</small></button>
+          </div>
+          <h4>Join a match</h4>
+          <form id="on-join" class="row"><input id="on-code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Match code" /><button type="submit" class="primary">Join</button></form>
+          <div id="on-games"></div>
+        </section>
+
+        <section id="on-lobby" hidden>
+          <div class="code"><small>Match code</small><b id="on-code-show">····</b></div>
+          <p id="on-lobby-msg" class="note"></p>
+          <ul id="on-players"></ul>
+          <div class="btns">
+            <button id="on-start" class="primary">Start match</button>
+            <button id="on-leave">Leave</button>
+          </div>
+        </section>
+      </div>
     </div>
 
     <div id="tuning" hidden>

@@ -233,7 +233,7 @@ Each phase ends with a **playable build deployed to a URL you can open on your p
 | **2** | **Match engine** | 11v11 placeholders, match state machine (push-back, quarters, clock), goals only from the circle, out-of-bounds restarts, long corners, 16-yard hits |
 | **3** | **AI v1** | Team shape, off-ball runs, passing/shooting decisions, defending and pressing, basic GK. **11v11 vs AI is playable** (first milestone) |
 | **4** | **Controls polish + PC input** | Full mobile layout, gestures, assists, player switching, button editor. **Keyboard + gamepad** |
-| **5** | **Online multiplayer v1** | Colyseus server, invite-code rooms, **online 1v1** with prediction and interpolation, reconnect, ping display |
+| **5** | **Online multiplayer v1** ✅ | Host-authoritative online play over the Claude artifact's `room` (presence) channel: invite codes, open-games list, **versus and co-op for up to 4 people**, interpolation, ping display, join/leave mid-match. (A hosted server for public-link players is still to do; artifacts can't open WebSockets) |
 | **6** | **Set pieces & fouls** | Short corners (routines, cinematic cam), penalty strokes, shootouts, fouls, advantage, green/yellow/red cards, umpires |
 | **7** | **Characters & animation** | Real models, kits, animation blending, stick IK, GK animation set, celebrations |
 | **8** | **Stadium, lighting & camera** | Stadium, turf shading, day/night, broadcast camera system, replays |

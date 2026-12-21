@@ -318,3 +318,39 @@ body.lefty #buttons .label { display: inline-block; transform: scaleX(-1); }
 #help p { margin: 2px 0; font-size: 12.5px; line-height: 1.3; }
 #help .rules { margin-top: 10px; opacity: 0.8; }
 #help .primary { flex: none; font: inherit; font-size: 18px; font-weight: 800; color: #fff; background: #e8463c; border: 0; border-radius: 10px; padding: 10px 40px; }
+
+/* Online */
+.pill-btn { height: 34px; border-radius: 17px; border: 0; padding: 0 12px; background: #1f5fae; color: #fff; font-weight: 800; font-size: 12px; letter-spacing: 0.06em; }
+#net-pill { height: 34px; line-height: 34px; border-radius: 17px; padding: 0 12px; background: rgba(14, 36, 64, 0.85); font-size: 12px; font-weight: 700; white-space: nowrap; }
+#net-pill[hidden] { display: none; }
+#net-pill.bad { color: #ffb340; }
+#online { position: fixed; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center; background: rgba(6, 16, 30, 0.8); padding: calc(10px + var(--safe-t)) calc(10px + var(--safe-r)) calc(10px + var(--safe-b)) calc(10px + var(--safe-l)); }
+#online[hidden], #online section[hidden], #ft-wait[hidden] { display: none; }
+#online .card { width: min(560px, 100%); max-height: 100%; overflow-y: auto; background: #0e2440; border-radius: 14px; padding: 14px 18px; }
+#online .top { display: flex; align-items: center; gap: 12px; }
+#online .title { flex: 1; font-size: 22px; font-weight: 900; font-style: italic; }
+#online h4 { margin: 12px 0 6px; color: #f5c542; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; }
+#online .note { margin: 6px 0; font-size: 13px; line-height: 1.35; opacity: 0.85; }
+#online .note:empty { display: none; }
+#online .note.warn { color: #ffb340; opacity: 1; }
+#online .row { display: flex; gap: 8px; align-items: center; }
+#online label { font-size: 14px; opacity: 0.85; }
+#online input { flex: 1; font: inherit; font-size: 16px; padding: 9px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(255, 255, 255, 0.08); color: #fff; }
+#on-code { text-transform: uppercase; letter-spacing: 0.3em; font-weight: 800; max-width: 160px; }
+#online button { font: inherit; font-weight: 700; color: #fff; background: rgba(255, 255, 255, 0.12); border: 0; border-radius: 9px; padding: 9px 14px; min-height: 44px; }
+#online button.primary { background: #e8463c; }
+#online button.alt { background: #1f5fae; }
+#online button small { display: block; font-weight: 500; font-size: 11px; opacity: 0.85; }
+#online .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#online .code { text-align: center; margin: 8px 0; }
+#online .code small { display: block; font-size: 12px; letter-spacing: 0.2em; opacity: 0.7; }
+#online .code b { font-size: 46px; letter-spacing: 0.25em; font-style: italic; }
+#on-players { list-style: none; padding: 0; margin: 8px 0 12px; display: grid; gap: 6px; }
+#on-players li { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); font-weight: 700; }
+#on-players li i { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+#on-players li span { margin-left: auto; font-weight: 500; font-size: 12px; opacity: 0.7; }
+#on-games { display: grid; gap: 6px; margin-top: 8px; }
+#on-games button { text-align: left; background: rgba(255, 255, 255, 0.08); }
+#ft-wait { opacity: 0.85; }
+/* Guests can't restart the host's match or change the AI. */
+body.net-guest #tune-restart, body.net-guest #tuning .match [data-d], body.net-guest #tuning .match > span:first-child { display: none; }

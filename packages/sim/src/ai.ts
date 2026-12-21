@@ -94,8 +94,10 @@ export class TeamAI {
     this.mem.clear();
   }
 
-  /** Write a command for every player of this team except `skip` (the human-controlled one). */
-  update(sim: Sim, out: Map<number, PlayerCommand>, skip = -1): void {
+  /** Write a command for every player of this team except `skip` (the human-controlled ones). */
+  update(sim: Sim, out: Map<number, PlayerCommand>, skip: number | readonly number[] = -1): void {
+    const humans = (typeof skip === 'number' ? [skip] : skip).filter((id) => id >= 0);
+    const isHuman = (id: number) => humans.includes(id);
     const lv = LEVELS[this.difficulty];
     const ball = sim.ballState();
     const dir = attackDir(this.team);
@@ -113,7 +115,7 @@ export class TeamAI {
     if (live && !weHaveIt && !(sp && !ourSetPiece)) {
       let bestT = Infinity;
       for (const p of mine) {
-        if (sim.isKeeper(p.state.id) || p.state.id === skip) continue;
+        if (sim.isKeeper(p.state.id) || isHuman(p.state.id)) continue;
         const t = Math.hypot(p.state.x - ball.x, p.state.z - ball.z);
         if (t < bestT) {
           bestT = t;
@@ -121,12 +123,14 @@ export class TeamAI {
         }
       }
       // A pass to one of ours: the receiver goes to meet it.
-      if (sim.passTarget >= 0 && sim.players[sim.passTarget].state.team === this.team && sim.passTarget !== skip) {
+      if (sim.passTarget >= 0 && sim.players[sim.passTarget].state.team === this.team && !isHuman(sim.passTarget)) {
         chaser = sim.passTarget;
       }
       // If the human is clearly closer, the AI covers instead of doubling up.
-      if (skip >= 0 && chaser >= 0) {
-        const h = sim.players[skip].state;
+      for (const hid of humans) {
+        if (chaser < 0) break;
+        const h = sim.players[hid].state;
+        if (h.team !== this.team) continue;
         const hd = Math.hypot(h.x - ball.x, h.z - ball.z);
         if (hd + 2 < bestT && theyHaveIt) chaser = -1;
       }
@@ -137,7 +141,7 @@ export class TeamAI {
     if (live && theyHaveIt) {
       const taken = new Set<number>([carrier!.state.id]);
       for (const p of mine) {
-        if (sim.isKeeper(p.state.id) || p.state.id === chaser || p.state.id === skip) continue;
+        if (sim.isKeeper(p.state.id) || p.state.id === chaser || isHuman(p.state.id)) continue;
         const spot = this.shapeSpot(p, ball.x, ball.z, 'defend');
         let best: Player | null = null;
         let bestD = 13;
@@ -158,7 +162,7 @@ export class TeamAI {
 
     for (const p of mine) {
       const id = p.state.id;
-      if (id === skip) continue;
+      if (isHuman(id)) continue;
       const m = this.memory(id);
       if (sim.possessor !== id && m.hold) m.hold = null; // lost the ball mid-action
       const mustRelease = m.released;

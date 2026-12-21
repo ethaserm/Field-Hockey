@@ -24,14 +24,21 @@ Settings (⚙): opponent difficulty, restart match, assists (Assisted / Semi / M
 
 On iPhone: Safari → Share → **Add to Home Screen** for fullscreen. Add `?touch` to the URL to see the touch buttons on a PC.
 
+## Online play
+
+Tap **ONLINE** → *Versus* or *Co-op* to host; you get a 4-letter code. A friend taps ONLINE, types the code (or taps your game in the list) and you press **Start match**. Up to 4 people; the AI plays everyone else.
+
+- The host's device runs the match and sends snapshots ~30 times a second; guests send their buttons and see the match ~100 ms behind, smoothed. Away-team guests see the pitch from the other side.
+- In the Claude artifact it uses the platform's `room` presence, so players must be signed in to Claude with the page shared to them (public-link visitors can't connect). Anywhere else it links tabs of the same browser, for testing.
+
 ## Layout
 
 ```
 packages/
-  shared/  constants (pitch to FIH scale), types, PlayerCommand
+  shared/  constants (pitch to FIH scale), types, PlayerCommand, online wire format (net.ts)
   sim/     pure TS game simulation: fixed 60 Hz ticks, Rapier physics, no rendering
-  client/  Three.js rendering, input, HUD, PWA
-  server/  headless AI vs AI match runner (becomes the Colyseus multiplayer server in Phase 5)
+  client/  Three.js rendering, input, HUD, PWA, online play (src/net, src/online.ts)
+  server/  headless AI vs AI match runner
 ```
 
 ## Commands

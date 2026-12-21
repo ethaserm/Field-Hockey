@@ -4,7 +4,9 @@ import {
   DT,
   HALF_LENGTH,
   HALF_WIDTH,
+  attackDir,
   emptyCommand,
+  type GameMode,
   type PlayerCommand,
   type PlayerState,
   type SimEvent,
@@ -19,9 +21,10 @@ import { Input } from './input';
 import { Sfx } from './audio';
 import { initTuningPanel, loadTuning } from './tuning-panel';
 import { initControlSettings } from './settings';
-
-const HUMAN_TEAM: TeamId = 0;
-const PUSH_BACK_TAKER = 9; // the home centre forward, next to the ball at push-back
+import { Switcher, passTargetFor } from './switcher';
+import { GuestSession, HostSession, makeHuman, type Human } from './net/session';
+import type { Channel } from './net/channel';
+import { initOnline, type LobbyView } from './online';
 const QUARTER_KEY = 'dragflick.quarterSeconds';
 const DIFFICULTY_KEY = 'dragflick.difficulty';
 const TEAM_NAME = ['HOME', 'AWAY'];
@@ -82,7 +85,20 @@ async function start(): Promise<void> {
   const input = new Input();
   const sfx = new Sfx();
 
-  let controlled = PUSH_BACK_TAKER;
+
+  // Everyone playing. Offline it's just you; hosting online, guests are added as they join.
+  const humans: Human[] = [];
+  const local = makeHuman('local', 'You', 0, humans);
+  humans.push(local);
+  let role: 'offline' | 'host' | 'guest' = 'offline';
+  let hostSession: HostSession | null = null;
+  let guest: GuestSession | null = null;
+  /** The team you play for (guests in versus are AWAY). */
+  let myTeam: TeamId = 0;
+  /** Guests in versus see the pitch from the other side, so they attack to the right too. */
+  let flip = 1;
+  /** Who you control (guests: as the host last said, or as just asked for). */
+  let controlled = local.sw.controlled;
   let prev: SimSnapshot = sim.snapshot();
   let curr: SimSnapshot = prev;
 
@@ -92,6 +108,13 @@ async function start(): Promise<void> {
     return v;
   });
   const selector = new Selector();
+  // Rings under the other people in an online match.
+  const otherMarkers = [0, 1, 2].map(() => {
+    const m = new Selector(0xffd24a, false);
+    m.root.visible = false;
+    scene.add(m.root);
+    return m;
+  });
   const ballView = new BallView();
   const aimArrow = new AimArrow();
   const targetRing = new TargetRing();
@@ -142,7 +165,9 @@ async function start(): Promise<void> {
   const help = document.getElementById('help')!;
   let paused = false;
   let helpOpen = false;
-  const updatePaused = () => (paused = settingsOpen || helpOpen);
+  let onlineOpen = false;
+  // Pausing only works offline: an online match keeps going.
+  const updatePaused = () => (paused = role === 'offline' && (settingsOpen || helpOpen || onlineOpen));
   initTuningPanel((open) => {
     settingsOpen = open;
     updatePaused();
@@ -186,6 +211,8 @@ async function start(): Promise<void> {
 
   // Full-time screen.
   const ft = document.getElementById('fulltime')!;
+  const ftAgain = document.getElementById('ft-again')!;
+  const ftWait = document.getElementById('ft-wait')!;
   const lengthButtons = [...ft.querySelectorAll<HTMLButtonElement>('.lengths button')];
   const markLength = () => lengthButtons.forEach((b) => b.classList.toggle('on', Number(b.dataset.q) === quarterSeconds));
   lengthButtons.forEach((b) =>
@@ -208,85 +235,152 @@ async function start(): Promise<void> {
     }),
   );
   markDifficulty();
-  const restartMatch = () => {
+  /** A fresh match on this device's sim (offline, or as the host). */
+  const resetLocalMatch = () => {
     ft.hidden = true;
     sim.resetMatch(quarterSeconds);
     ai.forEach((a) => a.reset());
-    controlled = PUSH_BACK_TAKER;
+    humans.forEach((h) => h.sw.reset());
+    controlled = local.sw.controlled;
     curr = prev = sim.snapshot();
     sim.drainEvents();
+  };
+  const restartMatch = () => {
+    if (role === 'guest') return;
+    resetLocalMatch();
+    hostSession?.startMatch();
   };
   document.getElementById('tune-restart')!.addEventListener('click', restartMatch);
   const showFullTime = (score: [number, number]) => {
     document.getElementById('ft-score')!.textContent = `${score[0]} – ${score[1]}`;
-    document.getElementById('ft-verdict')!.textContent =
-      score[0] > score[1] ? 'You win!' : score[0] < score[1] ? 'You lose' : 'A draw';
+    const mine = score[myTeam];
+    const theirs = score[1 - myTeam];
+    document.getElementById('ft-verdict')!.textContent = mine > theirs ? 'You win!' : mine < theirs ? 'You lose' : 'A draw';
+    const isGuest = role === 'guest';
+    ftAgain.hidden = isGuest;
+    ftWait.hidden = !isGuest;
+    ft.querySelectorAll<HTMLElement>('.lengths').forEach((el) => (el.style.display = isGuest ? 'none' : ''));
     ft.hidden = false;
   };
-  document.getElementById('ft-again')!.addEventListener('click', restartMatch);
+  ftAgain.addEventListener('click', restartMatch);
   const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
+  const isMine = (player: number) => curr.players[player]?.team === myTeam;
 
-  /** The opponents won the ball: if you're far away, jump to the closest teammate (like FC). */
-  const autoSwitch = () => {
-    if (!controls.autoSwitch()) return;
-    const b = curr.ball;
-    const me = curr.players[controlled];
-    if (Math.hypot(me.x - b.x, me.z - b.z) < 10) return;
-    const next = sim.nearestToBall(HUMAN_TEAM);
-    if (next >= 0 && !sim.isKeeper(next)) controlled = next;
+  // ------------------------------------------------------------------ online
+
+  // Guests pick who to switch to with the same rules, using the host's picture of the match.
+  let guestOthers: number[] = [];
+  const guestSw = new Switcher(1, () => guestOthers);
+  const netPill = document.getElementById('net-pill')!;
+
+  const setRole = (r: typeof role) => {
+    role = r;
+    document.body.classList.toggle('net-guest', r === 'guest');
+    netPill.hidden = r === 'offline';
+    updatePaused();
   };
-
-  /** The outfield teammate most in direction (dx, dz) from the player you control. */
-  const switchToward = (dx: number, dz: number): number => {
-    const me = curr.players[controlled];
-    const m = Math.hypot(dx, dz) || 1;
-    let best = -1;
-    let bestScore = Infinity;
-    for (const p of curr.players) {
-      if (p.team !== HUMAN_TEAM || p.id === controlled || sim.isKeeper(p.id)) continue;
-      const ox = p.x - me.x;
-      const oz = p.z - me.z;
-      const d = Math.hypot(ox, oz) || 1;
-      const ang = Math.acos(Math.max(-1, Math.min(1, (ox * dx + oz * dz) / (d * m))));
-      if (ang > Math.PI / 3) continue;
-      const score = ang * 20 + d * 0.3;
-      if (score < bestScore) {
-        bestScore = score;
-        best = p.id;
+  const endOnline = () => {
+    hostSession?.leave();
+    guest?.leave();
+    hostSession = null;
+    guest = null;
+    humans.splice(1);
+    myTeam = 0;
+    flip = 1;
+    setRole('offline');
+  };
+  const online = initOnline({
+    host(ch: Channel, code: string, mode: GameMode, name: string) {
+      endOnline();
+      local.name = name;
+      hostSession = new HostSession(ch, code, mode, name, humans);
+      setRole('host');
+      resetLocalMatch();
+    },
+    join(ch: Channel, code: string, name: string) {
+      endOnline();
+      guest = new GuestSession(ch, code, name, performance.now());
+      setRole('guest');
+      ft.hidden = true;
+    },
+    start() {
+      if (!hostSession) return;
+      resetLocalMatch();
+      hostSession.startMatch();
+    },
+    leave() {
+      online.unadvertise();
+      endOnline();
+      resetLocalMatch();
+    },
+    view(): LobbyView | null {
+      if (hostSession) {
+        const live = hostSession.epoch > 0;
+        return {
+          role: 'host',
+          code: hostSession.code,
+          mode: hostSession.mode,
+          message: live
+            ? 'Match in progress. Others can still join with the code.'
+            : humans.length === 1
+              ? 'Send this code to a friend. They open the game, tap ONLINE and type it in. Waiting for players…'
+              : 'Ready when you are.',
+          players: humans.map((h) => ({ name: h.name, team: h.team, you: h === local })),
+          canStart: true,
+          live,
+        };
       }
-    }
-    return best;
-  };
+      if (guest) {
+        const g = guest;
+        const msg: Record<typeof g.status, [string, boolean]> = {
+          searching: [`Looking for match ${g.code}…`, false],
+          notFound: [`No match found with code ${g.code}. Check the code, and that the host still has the page open.`, true],
+          full: ['That match is full.', true],
+          lobby: [`You're in! Waiting for ${g.hostName} to start the match.`, false],
+          live: [`Match in progress · ${Math.round(g.rtt)} ms`, false],
+          hostLeft: ['The host left the match.', true],
+        };
+        const [message, warn] = msg[g.status];
+        return {
+          role: 'guest',
+          code: g.code,
+          mode: g.mode,
+          message,
+          warn,
+          players: g.hu.map(([team, ctl, name], i) => ({ name: i === 0 ? `${name} (host)` : name, team, you: i > 0 && team === g.team && ctl === g.ctl })),
+          canStart: false,
+          live: g.status === 'live',
+        };
+      }
+      return null;
+    },
+    onOpen(open: boolean) {
+      onlineOpen = open;
+      updatePaused();
+    },
+  });
+
+  // ------------------------------------------------------------------ events
 
   let hitStop = 0;
-  let moveLock = false;
+  /** Sounds, shakes and banners. (Who you control is handled by the Switcher.) */
   const handleEvent = (e: SimEvent) => {
     switch (e.type) {
       case 'strike':
         sfx.strike(e.kind, e.speed);
         if (e.kind === 'shot' && e.speed > 26) {
-          hitStop = 0.06;
+          if (role !== 'guest') hitStop = 0.06;
           shake = Math.max(shake, 0.12);
-        }
-        // Pass to a teammate: control goes with the ball (like FC). The receiver ignores the
-        // stick until you let go of it, so the thumb still aiming the pass doesn't run him away.
-        if (e.target >= 0 && curr.players[e.player].team === HUMAN_TEAM && e.player === controlled) {
-          controlled = e.target;
-          moveLock = true;
         }
         break;
       case 'trap':
         sfx.trap();
-        if (curr.players[e.player].team === HUMAN_TEAM) controlled = e.player;
-        else autoSwitch();
         break;
       case 'tackle':
         if (e.won) {
           sfx.trap();
-          if (curr.players[e.player].team === HUMAN_TEAM) input.buzz(25);
+          if (isMine(e.player)) input.buzz(25);
           shake = Math.max(shake, 0.08);
-          if (curr.players[e.player].team === HUMAN_TEAM) controlled = e.player;
-          else autoSwitch();
         } else sfx.thud(4);
         break;
       case 'save':
@@ -313,9 +407,9 @@ async function start(): Promise<void> {
         break;
       case 'goal': {
         const c = TEAM_COLORS[e.team].shirt;
-        showBanner('GOAL!', e.team === HUMAN_TEAM ? 'HOME score' : 'AWAY score', hex(c), 2.6);
+        showBanner('GOAL!', `${TEAM_NAME[e.team]} score`, hex(c), 2.6);
         sfx.whistle(true);
-        sfx.roar(1);
+        sfx.roar(e.team === myTeam ? 1 : 0.5);
         shake = Math.max(shake, 0.35);
         break;
       }
@@ -327,13 +421,6 @@ async function start(): Promise<void> {
       case 'out':
         showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3);
         sfx.whistle();
-        break;
-      case 'setPiece':
-        // You take your own team's set pieces.
-        if (e.team === HUMAN_TEAM) {
-          controlled = e.taker;
-          moveLock = true;
-        }
         break;
       case 'quarterEnd': {
         const title = e.quarter === 4 ? 'FULL TIME' : e.quarter === 2 ? 'HALF-TIME' : `END OF Q${e.quarter}`;
@@ -355,6 +442,38 @@ async function start(): Promise<void> {
   let fpsTime = 0;
   let prevSkill = false;
   let lastCmd: PlayerCommand = emptyCommand();
+  let guestStatus = '';
+  let guestMatch = 0;
+
+  /** This tick's buttons, turned into pitch directions (flipped for the far-side view). */
+  const readCommand = (): PlayerCommand => {
+    const cmd = input.read();
+    cmd.moveX *= flip;
+    cmd.moveZ *= flip;
+    return cmd;
+  };
+
+  /** Switch-player button and swipes. `sw` holds the rules; `take` makes the switch. */
+  const handleSwitching = (cmd: PlayerCommand, sw: Switcher, take: (id: number) => void, knock: (x: number, z: number) => void) => {
+    const hasBall = curr.possessor === controlled;
+    // The skill button switches when you don't have the ball. Holding the stick picks the
+    // teammate in that direction; otherwise the one nearest the ball.
+    if (cmd.skill && !prevSkill && !hasBall) {
+      const dirPick = Math.hypot(cmd.moveX, cmd.moveZ) > 0.5 ? sw.toward(curr, cmd.moveX, cmd.moveZ) : -1;
+      const next = dirPick >= 0 ? dirPick : sw.nearest(curr);
+      if (next >= 0) take(next);
+    }
+    prevSkill = cmd.skill;
+    // Swipe / right-stick flick: knock-on with the ball, switch in that direction without.
+    const flick = input.takeFlick();
+    if (flick) {
+      if (hasBall) knock(flick.x * flip, flick.z * flip);
+      else {
+        const next = sw.toward(curr, flick.x * flip, flick.z * flip);
+        if (next >= 0) take(next);
+      }
+    }
+  };
 
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
   const lerpAngle = (a: number, b: number, t: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
@@ -365,54 +484,106 @@ async function start(): Promise<void> {
     facing: lerpAngle(a.facing, b.facing, t),
   });
 
+  /** Run the real match: offline, or as the host. */
+  const stepLocalMatch = (frameDt: number, now: number) => {
+    if (hitStop > 0) hitStop -= frameDt;
+    else if (!paused) accumulator += frameDt;
+    local.sw.auto = controls.autoSwitch();
+
+    if (hostSession) {
+      const { joined, left } = hostSession.poll(curr);
+      for (const h of joined) if (hostSession.epoch > 0) showBanner(`${h.name} joined`, TEAM_NAME[h.team], hex(TEAM_COLORS[h.team].shirt), 2);
+      for (const h of left) showBanner(`${h.name} left`, 'The AI takes over', '#ffffff', 2);
+      if (hostSession.epoch === 0) accumulator = 0; // waiting in the lobby
+    }
+
+    while (accumulator >= DT) {
+      const cmd = readCommand();
+      handleSwitching(
+        cmd,
+        local.sw,
+        (id) => (local.sw.controlled = id),
+        (x, z) => {
+          cmd.knock = true;
+          cmd.moveX = x;
+          cmd.moveZ = z;
+        },
+      );
+      lastCmd = cmd;
+      prev = curr;
+      const cmds = new Map<number, PlayerCommand>();
+      for (const t of [0, 1] as TeamId[]) ai[t].update(sim, cmds, humans.filter((h) => h.team === t).map((h) => h.sw.controlled));
+      for (const h of humans) {
+        const c = h === local ? cmd : hostSession!.takeCommand(h);
+        cmds.set(h.sw.controlled, h.sw.filter(c, curr));
+      }
+      sim.step(cmds);
+      curr = sim.snapshot();
+      for (const e of sim.drainEvents()) {
+        for (const h of humans) h.sw.onEvent(e, curr);
+        hostSession?.record(e, curr.tick);
+        handleEvent(e);
+      }
+      hostSession?.publish(curr, now);
+      accumulator -= DT;
+    }
+    if (hostSession && hostSession.epoch === 0) hostSession.publish(null, now);
+    controlled = local.sw.controlled;
+    return accumulator / DT;
+  };
+
+  /** Watch the host's match and send our buttons. */
+  const stepGuest = (g: GuestSession, frameDt: number, now: number) => {
+    g.poll(now);
+    if (g.status !== guestStatus) {
+      if (g.status === 'hostLeft' || g.status === 'notFound' || g.status === 'full') online.setOpen(true);
+      if (g.status === 'live' && guestStatus === 'lobby' && online.open) online.setOpen(false);
+      if (g.status === 'lobby' || g.status === 'live') {
+        myTeam = g.team;
+        flip = myTeam === 1 ? -1 : 1;
+        guestSw.team = myTeam;
+      }
+      guestStatus = g.status;
+    }
+    if (g.newMatch !== guestMatch) {
+      guestMatch = g.newMatch;
+      ft.hidden = true;
+    }
+    controlled = g.controlled(now);
+    guestOthers = g.hu.filter(([t, c]) => t === myTeam && c !== controlled).map(([, c]) => c);
+    guestSw.controlled = controlled;
+
+    accumulator += frameDt;
+    while (accumulator >= DT) {
+      const cmd = readCommand();
+      if (controlled >= 0 && g.status === 'live') {
+        handleSwitching(
+          cmd,
+          guestSw,
+          (id) => g.requestSwitch(id, now),
+          (x, z) => g.knock(x, z),
+        );
+      }
+      lastCmd = cmd;
+      g.send(cmd, now);
+      accumulator -= DT;
+    }
+    const r = g.buf.advance(frameDt);
+    if (!r) return 0;
+    prev = r.a;
+    curr = r.b;
+    for (const e of g.takeEvents()) handleEvent(e);
+    if (curr.phase !== 'fullTime' && !ft.hidden && role === 'guest') ft.hidden = true;
+    return r.t;
+  };
+
+  let pillTime = 0;
   const frame = (now: number) => {
     const frameDt = Math.min(0.1, (now - last) / 1000);
     last = now;
 
-    if (hitStop > 0) hitStop -= frameDt;
-    else if (!paused) accumulator += frameDt;
-
-    // Fixed-tick simulation; rendering interpolates between the last two ticks.
-    while (accumulator >= DT) {
-      const cmd = input.read();
-      lastCmd = cmd;
-      // Switch player: the skill button when your team doesn't have the ball. Holding the
-      // stick picks the teammate in that direction; otherwise the one nearest the ball.
-      const hasBall = curr.possessor === controlled;
-      if (cmd.skill && !prevSkill && !hasBall) {
-        const dirPick = Math.hypot(cmd.moveX, cmd.moveZ) > 0.5 ? switchToward(cmd.moveX, cmd.moveZ) : -1;
-        const next = dirPick >= 0 ? dirPick : sim.nearestToBall(HUMAN_TEAM, controlled);
-        if (next >= 0) controlled = next;
-      }
-      prevSkill = cmd.skill;
-      // Swipe / right-stick flick: knock-on with the ball, switch in that direction without.
-      const flick = input.takeFlick();
-      if (flick) {
-        if (hasBall) {
-          cmd.knock = true;
-          cmd.moveX = flick.x;
-          cmd.moveZ = flick.z;
-        } else {
-          const next = switchToward(flick.x, flick.z);
-          if (next >= 0) controlled = next;
-        }
-      }
-      if (moveLock) {
-        if (Math.hypot(cmd.moveX, cmd.moveZ) < 0.3 || curr.possessor === controlled) moveLock = false;
-        else cmd.moveX = cmd.moveZ = 0;
-      }
-
-      prev = curr;
-      const cmds = new Map<number, PlayerCommand>();
-      ai[0].update(sim, cmds, controlled);
-      ai[1].update(sim, cmds);
-      cmds.set(controlled, cmd);
-      sim.step(cmds);
-      curr = sim.snapshot();
-      for (const e of sim.drainEvents()) handleEvent(e);
-      accumulator -= DT;
-    }
-    const alpha = accumulator / DT;
+    const alpha = guest ? stepGuest(guest, frameDt, now) : stepLocalMatch(frameDt, now);
+    if (controlled < 0 || !curr.players[controlled]) controlled = myTeam === 0 ? 9 : 20;
 
     let me: PlayerState = curr.players[controlled];
     for (let i = 0; i < curr.players.length; i++) {
@@ -421,10 +592,19 @@ async function start(): Promise<void> {
       if (i === controlled) me = s;
     }
     selector.update(me, frameDt);
+    // Markers under the other people playing.
+    const others: number[] = guest
+      ? guest.hu.map(([, c]) => c).filter((c) => c !== controlled)
+      : humans.filter((h) => h !== local).map((h) => h.sw.controlled);
+    otherMarkers.forEach((m, i) => {
+      const id = others[i];
+      m.root.visible = id !== undefined && id >= 0 && !!curr.players[id];
+      if (m.root.visible) m.update(interpPlayer(prev.players[id], curr.players[id], alpha), frameDt);
+    });
     const raw = curr.players[controlled];
     input.showCharge(raw.chargeKind, raw.charge);
     input.setSkillLabel(curr.possessor === controlled ? 'DRAG' : 'SWITCH');
-    const theyHaveIt = curr.possessor >= 0 && curr.players[curr.possessor].team !== HUMAN_TEAM;
+    const theyHaveIt = curr.possessor >= 0 && curr.players[curr.possessor].team !== myTeam;
     input.setPassLabel(theyHaveIt ? 'TACKLE' : 'PASS');
 
     const bx = lerp(prev.ball.x, curr.ball.x, alpha);
@@ -441,14 +621,15 @@ async function start(): Promise<void> {
       let length = 2 + raw.charge * 7;
       if (raw.chargeKind === 'shoot') {
         // Shots go at the goal: point the arrow there.
-        const gx = HALF_LENGTH;
+        const gx = attackDir(raw.team) * HALF_LENGTH;
         const gz = Math.abs(lastCmd.moveZ) > 0.25 ? Math.max(-1, Math.min(1, lastCmd.moveZ * 1.3)) * 1.55 : -Math.sign(bz || 1) * 1.1;
         const d = Math.hypot(gx - bx, gz - bz) || 1;
         dx = (gx - bx) / d;
         dz = (gz - bz) / d;
         length = Math.min(d - 0.5, 3 + raw.charge * 9);
       } else {
-        const tid = sim.findPassTarget(sim.players[controlled], dx, dz, raw.chargeKind === 'lift' ? 12 : 3, raw.chargeKind === 'lift' ? 60 : 50);
+        const lift = raw.chargeKind === 'lift';
+        const tid = passTargetFor(curr, controlled, dx, dz, lift ? 12 : 3, lift ? 60 : 50);
         if (tid >= 0) {
           const t = curr.players[tid];
           target = { x: t.x, z: t.z };
@@ -465,6 +646,7 @@ async function start(): Promise<void> {
     targetRing.update(target, frameDt);
 
     // Camera follows a blend of ball and controlled player, clamped to the pitch.
+    // Guests on the away team watch from the far side, so they attack to the right too.
     const fx = Math.max(-HALF_LENGTH + 8, Math.min(HALF_LENGTH - 8, lerp(bx, me.x, 0.35)));
     const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lerp(bz, me.z, 0.35)));
     const k = 1 - Math.exp(-frameDt * 4);
@@ -473,8 +655,8 @@ async function start(): Promise<void> {
     shake = Math.max(0, shake - frameDt * 1.2);
     const sx = (Math.random() - 0.5) * shake;
     const sy = (Math.random() - 0.5) * shake;
-    camera.position.set(camTarget.x + sx, 13 + sy, camTarget.z + 21);
-    camera.lookAt(camTarget.x + sx * 0.5, 0, camTarget.z - 1.5);
+    camera.position.set(camTarget.x + sx, 13 + sy, camTarget.z + 21 * flip);
+    camera.lookAt(camTarget.x + sx * 0.5, 0, camTarget.z - 1.5 * flip);
 
     sun.position.set(camTarget.x + 18, 40, camTarget.z + 14);
     sun.target.position.set(camTarget.x, 0, camTarget.z);
@@ -490,6 +672,19 @@ async function start(): Promise<void> {
     if (fiveRing.visible) fiveRing.position.set(curr.ball.x, 0.02, curr.ball.z);
 
     renderer.render(scene, camera);
+
+    pillTime += frameDt;
+    if (pillTime > 0.5) {
+      pillTime = 0;
+      if (hostSession) {
+        netPill.textContent = `HOST ${hostSession.code} · ${humans.length} ${humans.length === 1 ? 'player' : 'players'}`;
+        netPill.classList.remove('bad');
+      } else if (guest) {
+        const ok = guest.status === 'live' || guest.status === 'lobby';
+        netPill.textContent = ok ? `${guest.code} · ${Math.round(guest.rtt)} ms` : `${guest.code} · ${guest.status === 'searching' ? 'connecting…' : 'disconnected'}`;
+        netPill.classList.toggle('bad', !ok || guest.rtt > 220);
+      }
+    }
 
     fpsFrames++;
     fpsTime += frameDt;
@@ -515,6 +710,18 @@ async function start(): Promise<void> {
     },
     get controlled() {
       return controlled;
+    },
+    get role() {
+      return role;
+    },
+    get guest() {
+      return guest;
+    },
+    get host() {
+      return hostSession;
+    },
+    get humans() {
+      return humans;
     },
   };
 }

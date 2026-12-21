@@ -159,3 +159,5 @@ export type SimEvent =
   | { type: 'restart' }
   | { type: 'quarterEnd'; quarter: number }
   | { type: 'fullTime'; score: [number, number] };
+
+export * from './net';
