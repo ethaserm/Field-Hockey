@@ -39,6 +39,20 @@ function drawPitchTexture(maxSize: number): HTMLCanvasElement {
     g.fillRect(X(-HALF_LENGTH + i * bandLen), Z(-HALF_WIDTH), M(bandLen) + 1, M(PITCH.width));
   }
 
+  // Fibre grain, so the turf isn't a flat colour up close.
+  const grain = document.createElement('canvas');
+  grain.width = grain.height = 256;
+  const gg = grain.getContext('2d')!;
+  const img = gg.createImageData(256, 256);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const light = Math.random() < 0.5;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = light ? 255 : 0;
+    img.data[i + 3] = Math.random() * (light ? 16 : 34);
+  }
+  gg.putImageData(img, 0, 0);
+  g.fillStyle = g.createPattern(grain, 'repeat')!;
+  g.fillRect(0, 0, w, h);
+
   g.strokeStyle = COLORS.line;
   g.fillStyle = COLORS.line;
   g.lineWidth = Math.max(2, M(PITCH.lineWidth));
@@ -174,33 +188,51 @@ function buildGoal(side: 1 | -1): THREE.Group {
   return goal;
 }
 
-/** Advertising boards at the edge of the run-off (they match the physics boards). */
-function buildBoards(): THREE.Group {
+/** Flags at the four corners. */
+function buildFlags(): THREE.Group {
   const group = new THREE.Group();
-  const h = 0.8;
-  const colors = [0xe8463c, 0x0e2440, 0xf5c542, 0x0e2440];
-  const segLen = 10;
-  const add = (x: number, z: number, len: number, alongX: boolean, i: number) => {
-    const mat = new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.5 });
-    const m = new THREE.Mesh(new THREE.BoxGeometry(alongX ? len : 0.1, h, alongX ? 0.1 : len), mat);
-    m.position.set(x, h / 2, z);
-    m.receiveShadow = true;
-    group.add(m);
-  };
-  let i = 0;
-  for (const zs of [1, -1]) {
-    for (let x = -TOTAL_HALF_L; x < TOTAL_HALF_L - 0.01; x += segLen) {
-      const len = Math.min(segLen, TOTAL_HALF_L - x);
-      add(x + len / 2, zs * TOTAL_HALF_W, len - 0.15, true, i++);
-    }
-  }
-  for (const xs of [1, -1]) {
-    for (let z = -TOTAL_HALF_W; z < TOTAL_HALF_W - 0.01; z += segLen) {
-      const len = Math.min(segLen, TOTAL_HALF_W - z);
-      add(xs * TOTAL_HALF_L, z + len / 2, len - 0.15, false, i++);
+  const pole = new THREE.MeshLambertMaterial({ color: 0xf4f7fb });
+  const cloth = new THREE.MeshLambertMaterial({ color: 0xff7a2f, side: THREE.DoubleSide });
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.3, 6), pole);
+      p.position.set(sx * HALF_LENGTH, 0.65, sz * HALF_WIDTH);
+      p.castShadow = true;
+      const f = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.3), cloth);
+      f.position.set(sx * HALF_LENGTH + 0.16, 1.14, sz * HALF_WIDTH);
+      f.rotation.y = 0.35;
+      group.add(p, f);
     }
   }
   return group;
+}
+
+/** Soft blotches: where the turf is wetter it shines more under the lights. */
+function wetnessTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d')!;
+  g.fillStyle = 'rgb(0,175,0)';
+  g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 90; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 14 + Math.random() * 40;
+    const v = Math.random() < 0.6 ? 95 : 235;
+    for (const ox of [-256, 0, 256]) {
+      for (const oy of [-256, 0, 256]) {
+        const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+        grd.addColorStop(0, `rgba(0,${v},0,0.35)`);
+        grd.addColorStop(1, `rgba(0,${v},0,0)`);
+        g.fillStyle = grd;
+        g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+      }
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(4, 2.5);
+  return t;
 }
 
 export function buildPitch(renderer: THREE.WebGLRenderer): THREE.Group {
@@ -215,7 +247,7 @@ export function buildPitch(renderer: THREE.WebGLRenderer): THREE.Group {
 
   const turf = new THREE.Mesh(
     new THREE.PlaneGeometry(TOTAL_HALF_L * 2, TOTAL_HALF_W * 2),
-    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.0 }),
+    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.75, roughnessMap: wetnessTexture() }),
   );
   turf.rotation.x = -Math.PI / 2;
   turf.receiveShadow = true;
@@ -224,12 +256,12 @@ export function buildPitch(renderer: THREE.WebGLRenderer): THREE.Group {
   // Ground around the arena.
   const outer = new THREE.Mesh(
     new THREE.PlaneGeometry(400, 400),
-    new THREE.MeshStandardMaterial({ color: 0x16283d, roughness: 1 }),
+    new THREE.MeshStandardMaterial({ color: 0x1b2f49, roughness: 1 }),
   );
   outer.rotation.x = -Math.PI / 2;
   outer.position.y = -0.01;
   group.add(outer);
 
-  group.add(buildGoal(1), buildGoal(-1), buildBoards());
+  group.add(buildGoal(1), buildGoal(-1), buildFlags());
   return group;
 }

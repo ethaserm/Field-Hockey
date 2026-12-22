@@ -107,7 +107,7 @@ export interface SimOptions {
 export const FIVE_METRES = 5;
 /** Which team pushes back to start each quarter (they swap at half-time). */
 const QUARTER_PUSHBACK: TeamId[] = [0, 1, 1, 0];
-const DEAD_BALL_SECONDS = { goal: 4.2, noGoal: 2.2, out: 1.4, foul: 1.9, break: 3.5 };
+const DEAD_BALL_SECONDS = { noGoal: 2.2, out: 1.4, foul: 1.9, break: 3.5 };
 /** Seconds each attacker gets in a shootout. */
 const SHOOTOUT_SECONDS = 8;
 const SHOOTOUT_ROUNDS = 5;
@@ -140,6 +140,8 @@ export class Sim {
   /** A penalty stroke in flight. */
   stroke: { team: TeamId; age: number } | null = null;
   shootout: Shootout | null = null;
+  /** Seconds of celebration after a goal (longer online, so everyone can watch the replay). */
+  goalSeconds = 4.2;
   /** Who scored the goal being celebrated (-1: nobody, or an own goal). */
   scorer = -1;
   /** Play a shootout if the match ends level. */
@@ -1005,7 +1007,7 @@ export class Sim {
 
   private deadBall(phase: 'goal' | 'noGoal' | 'out' | 'foul' | 'break', next: NonNullable<Sim['next']>): void {
     this.phase = phase;
-    this.phaseTimer = DEAD_BALL_SECONDS[phase];
+    this.phaseTimer = phase !== 'goal' ? DEAD_BALL_SECONDS[phase] : this.shootout ? Math.min(3, this.goalSeconds) : this.goalSeconds;
     this.next = next;
     this.setPiece = null;
     this.corner = null;

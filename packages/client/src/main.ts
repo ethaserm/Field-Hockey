@@ -1,9 +1,9 @@
 import './style.css';
 import * as THREE from 'three';
 import {
+  BALL,
   DT,
   HALF_LENGTH,
-  HALF_WIDTH,
   attackDir,
   emptyCommand,
   type GameMode,
@@ -16,6 +16,10 @@ import {
 } from '@dragflick/shared';
 import { Sim, TeamAI, inCircle, type Difficulty } from '@dragflick/sim';
 import { buildPitch } from './pitch';
+import { Spray, Stadium, type TimeOfDay } from './stadium';
+import { CameraRig, INTRO_SECONDS } from './camera';
+import { Replay } from './replay';
+import { AutoQuality, initDisplay } from './display';
 import { AimArrow, BallView, Selector, TargetRing } from './actors';
 import { PlayerView, TEAM_COLORS, Umpires } from './character';
 import { Input } from './input';
@@ -60,26 +64,12 @@ async function start(): Promise<void> {
   renderer.toneMappingExposure = 1.05;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b1d33);
-  scene.fog = new THREE.Fog(0x0b1d33, 90, 220);
+  const camera = new THREE.PerspectiveCamera(31, 1, 0.5, 700);
 
-  const camera = new THREE.PerspectiveCamera(34, 1, 0.5, 400);
-
-  // Lighting: sky/ground fill plus one shadow-casting "sun" that follows the play.
-  scene.add(new THREE.HemisphereLight(0xcfe6ff, 0x24402a, 1.1));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  const sc = sun.shadow.camera;
-  sc.left = -22;
-  sc.right = 22;
-  sc.top = 22;
-  sc.bottom = -22;
-  sc.near = 1;
-  sc.far = 120;
-  sun.shadow.bias = -0.0005;
-  scene.add(sun, sun.target);
-
+  const rig = new CameraRig(camera);
+  const stadium = new Stadium(scene, renderer);
+  const spray = new Spray();
+  scene.add(spray.root);
   scene.add(buildPitch(renderer));
   const fiveRing = new THREE.Mesh(
     new THREE.RingGeometry(4.92, 5, 64),
@@ -135,18 +125,11 @@ async function start(): Promise<void> {
   const targetRing = new TargetRing();
   scene.add(selector.root, ballView.root, aimArrow.root, targetRing.root);
 
-  // Broadcast camera: high on the near side, tracking a point between ball and player.
-  const camTarget = new THREE.Vector3(0, 0, 0);
-  let shake = 0;
-
   const resize = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
     renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    // Narrow (portrait-ish) screens need a wider view.
-    camera.fov = w / h < 1.2 ? 50 : 34;
-    camera.updateProjectionMatrix();
+    rig.resize(w / h);
   };
   window.addEventListener('resize', resize);
   resize();
@@ -174,6 +157,38 @@ async function start(): Promise<void> {
     sfx.setMuted(!sfx.muted);
     syncMute();
   });
+  // Look and camera settings.
+  const auto = new AutoQuality();
+  let matchTime: TimeOfDay = (['night', 'dusk', 'day'] as const)[Math.floor(Math.random() * 3)];
+  const applyDisplay = () => {
+    stadium.setTime(display.time === 'auto' ? matchTime : display.time);
+    rig.mode = display.camera;
+    const q = display.graphics === 'auto' ? auto.tier : display.graphics;
+    stadium.setQuality(q);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'high' ? 2 : q === 'medium' ? 1.5 : 1));
+    resize();
+  };
+  const display = initDisplay(() => applyDisplay());
+  applyDisplay();
+
+  /** Cinematics: the opening sweep and goal replays. Offline the match waits for them. */
+  const replay = new Replay();
+  const noIntro = new URLSearchParams(location.search).has('nointro');
+  let intro = noIntro ? -1 : 0; // seconds in, or -1 when it's not running
+  const cineTag = document.getElementById('cine')!;
+  const cinematic = () => intro >= 0 || replay.active;
+  const skipCinematic = () => {
+    if (paused) return;
+    if (intro >= 0) intro = -1;
+    if (replay.active && role === 'offline') replay.stop();
+  };
+  window.addEventListener('pointerdown', (e) => {
+    if (!(e.target as Element | null)?.closest?.('#topright, #tuning, #help, #online, #fulltime')) skipCinematic();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (!e.repeat && !['KeyH', 'Backquote', 'Escape'].includes(e.code)) skipCinematic();
+  });
+
   // Settings and help pause the match.
   const controls = initControlSettings(input);
   let settingsOpen = false;
@@ -255,6 +270,7 @@ async function start(): Promise<void> {
   /** A fresh match on this device's sim (offline, or as the host). */
   const resetLocalMatch = () => {
     ft.hidden = true;
+    replay.clear();
     sim.resetMatch(quarterSeconds);
     ai.forEach((a) => a.reset());
     humans.forEach((h) => h.sw.reset());
@@ -265,6 +281,10 @@ async function start(): Promise<void> {
   const restartMatch = () => {
     if (role === 'guest') return;
     resetLocalMatch();
+    // The next match kicks off at another time of day.
+    matchTime = matchTime === 'night' ? 'day' : matchTime === 'day' ? 'dusk' : 'night';
+    applyDisplay();
+    if (role === 'offline' && !noIntro) intro = 0;
     hostSession?.startMatch();
   };
   document.getElementById('tune-restart')!.addEventListener('click', restartMatch);
@@ -293,6 +313,8 @@ async function start(): Promise<void> {
 
   const setRole = (r: typeof role) => {
     role = r;
+    if (r !== 'offline') intro = -1;
+    replay.stop();
     document.body.classList.toggle('net-guest', r === 'guest');
     netPill.hidden = r === 'offline';
     updatePaused();
@@ -395,39 +417,45 @@ async function start(): Promise<void> {
     const right = (x - p.x) * Math.sin(p.facing) + (z - p.z) * Math.cos(p.facing);
     playerViews[id].play('save', right < 0 ? -1 : 1, y > 0.55 || Math.abs(right) > 0.95);
   };
+  /** Make the players act out an event (live, and again in replays). */
+  const animate = (e: SimEvent, s: SimSnapshot) => {
+    if (e.type === 'strike') {
+      playerViews[e.player]?.play(e.kind === 'shot' ? 'hit' : e.kind === 'lift' ? 'flick' : e.kind);
+      if (e.speed > 11) spray.burst(s.ball.x, s.ball.z, s.ball.vx, s.ball.vz, Math.min(26, Math.round(e.speed)));
+    } else if (e.type === 'trap' || e.type === 'tackle' || e.type === 'drag') playerViews[e.player]?.play(e.type);
+    else if (e.type === 'save') keeperSave(e.player, s.ball.x, s.ball.y, s.ball.z);
+  };
   /** Sounds, shakes and banners. (Who you control is handled by the Switcher.) */
   const handleEvent = (e: SimEvent) => {
+    replay.note(e, curr.tick);
+    if (!replay.active) animate(e, curr);
     switch (e.type) {
       case 'strike':
         sfx.strike(e.kind, e.speed);
-        playerViews[e.player]?.play(e.kind === 'shot' ? 'hit' : e.kind === 'lift' ? 'flick' : e.kind);
         if (curr.players[e.player]) lastShooter[curr.players[e.player].team] = e.player;
         if (e.kind === 'shot' && e.speed > 26) {
           if (role !== 'guest') hitStop = 0.06;
-          shake = Math.max(shake, 0.12);
+          rig.shake = Math.max(rig.shake, 0.12);
         }
         break;
       case 'trap':
         sfx.trap();
-        playerViews[e.player]?.play('trap');
         break;
       case 'tackle':
-        playerViews[e.player]?.play('tackle');
         if (e.won) {
           sfx.trap();
           if (isMine(e.player)) input.buzz(25);
-          shake = Math.max(shake, 0.08);
+          rig.shake = Math.max(rig.shake, 0.08);
         } else sfx.thud(4);
         break;
       case 'save':
-        keeperSave(e.player, curr.ball.x, curr.ball.y, curr.ball.z);
+        stadium.excite(-1, 0.75);
         sfx.thud(e.speed);
         sfx.roar(0.45);
-        shake = Math.max(shake, 0.2);
+        rig.shake = Math.max(rig.shake, 0.2);
         break;
       case 'drag':
         sfx.drag();
-        playerViews[e.player]?.play('drag');
         break;
       case 'knock':
         sfx.strike('push', 6);
@@ -435,10 +463,10 @@ async function start(): Promise<void> {
       case 'bounce':
         if (e.surface === 'backboard') {
           sfx.backboard(e.speed);
-          shake = Math.max(shake, Math.min(0.5, e.speed / 50));
+          rig.shake = Math.max(rig.shake, Math.min(0.5, e.speed / 50));
         } else if (e.surface === 'post') {
           sfx.post(e.speed);
-          shake = Math.max(shake, 0.2);
+          rig.shake = Math.max(rig.shake, 0.2);
         } else if (e.surface === 'board') sfx.board(e.speed);
         else if (e.surface === 'net') sfx.net();
         else sfx.thud(e.speed);
@@ -446,27 +474,29 @@ async function start(): Promise<void> {
       case 'goal': {
         const c = TEAM_COLORS[e.team].shirt;
         showBanner('GOAL!', `${TEAM_NAME[e.team]} score`, hex(c), 1.7);
+        stadium.goal(e.team);
         happyTeam = e.team;
         scorer = lastShooter[e.team];
         sinceGoal = 0;
         umpires.signal('goal', curr.ball.x, -Math.sign(curr.ball.x));
         sfx.whistle(true);
         sfx.roar(e.team === myTeam ? 1 : 0.5);
-        shake = Math.max(shake, 0.35);
+        rig.shake = Math.max(rig.shake, 0.35);
         break;
       }
       case 'noGoal':
         showBanner('NO GOAL', e.reason, '#ffffff', 2);
         sfx.whistle();
         sfx.groan();
+        stadium.excite(-1, 0.5);
         break;
       case 'out':
-        showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3);
+        showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3, true);
         umpires.signal('direct', curr.ball.x, attackDir(e.awardTeam));
         sfx.whistle();
         break;
       case 'foul':
-        showBanner(RESTART_NAME[e.award], `${e.reason} · ${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.8);
+        showBanner(RESTART_NAME[e.award], `${e.reason} · ${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.8, true);
         umpires.signal(e.award === 'freeHit' ? 'direct' : 'corner', curr.ball.x, attackDir(e.awardTeam));
         if (e.reason.includes('ackle')) {
           // Whoever was hacked goes stumbling.
@@ -501,6 +531,7 @@ async function start(): Promise<void> {
       case 'fullTime': {
         const [h, a] = e.shootout ?? e.score;
         happyTeam = h === a ? null : h > a ? 0 : 1;
+        if (happyTeam !== null) stadium.goal(happyTeam);
         scorer = -1;
         sfx.roar(0.7);
         setTimeout(() => showFullTime(e.score, e.shootout), 2600);
@@ -561,7 +592,8 @@ async function start(): Promise<void> {
   /** Run the real match: offline, or as the host. */
   const stepLocalMatch = (frameDt: number, now: number) => {
     if (hitStop > 0) hitStop -= frameDt;
-    else if (!paused) accumulator += frameDt;
+    else if (!paused && !(role === 'offline' && cinematic())) accumulator += frameDt;
+    sim.goalSeconds = role === 'host' ? 8.8 : display.replays ? 2.7 : 4.2;
     local.sw.auto = controls.autoSwitch();
 
     if (hostSession) {
@@ -593,6 +625,7 @@ async function start(): Promise<void> {
       }
       sim.step(cmds);
       curr = sim.snapshot();
+      replay.record(curr);
       for (const e of sim.drainEvents()) {
         for (const h of humans) h.sw.onEvent(e, curr);
         hostSession?.record(e, curr.tick);
@@ -646,42 +679,72 @@ async function start(): Promise<void> {
     if (!r) return 0;
     prev = r.a;
     curr = r.b;
+    replay.record(curr);
     for (const e of g.takeEvents()) handleEvent(e);
     if (curr.phase !== 'fullTime' && !ft.hidden && role === 'guest') ft.hidden = true;
     return r.t;
   };
 
-  let zoom = 1;
   let pillTime = 0;
+  let replayed = false;
+  let wasStar = false;
+  let wasShown = false;
   const frame = (now: number) => {
-    const frameDt = Math.min(0.1, (now - last) / 1000);
+    const frameDt = Math.max(0, Math.min(0.1, (now - last) / 1000)); // the first frame's stamp can be early
     last = now;
 
-    const alpha = guest ? stepGuest(guest, frameDt, now) : stepLocalMatch(frameDt, now);
+    const liveAlpha = guest ? stepGuest(guest, frameDt, now) : stepLocalMatch(frameDt, now);
     if (controlled < 0 || !curr.players[controlled]) controlled = myTeam === 0 ? 9 : 20;
 
-    const bx = lerp(prev.ball.x, curr.ball.x, alpha);
-    const by = lerp(prev.ball.y, curr.ball.y, alpha);
-    const bz = lerp(prev.ball.z, curr.ball.z, alpha);
+    // What's on screen: the live match, or a replay of it.
+    if (curr.phase === 'goal' && !curr.shootout && display.replays && sinceGoal > 2.2 && !replayed) {
+      replayed = true;
+      replay.start();
+    }
+    if (curr.phase !== 'goal') {
+      replayed = false;
+      sinceGoal = 0; // online, the phase can arrive just before the goal event
+      replay.stop();
+    }
+    let from = prev;
+    let to = curr;
+    let alpha = liveAlpha;
+    let dt = frameDt;
+    const shown = replay.active && !paused ? replay.advance(frameDt) : null;
+    if (shown) {
+      ({ a: from, b: to, t: alpha, dt } = shown);
+      for (const e of shown.events) {
+        animate(e, to);
+        if (e.type === 'strike') sfx.strike(e.kind, e.speed);
+        else if (e.type === 'bounce' && e.surface === 'net') sfx.net();
+      }
+    }
+    if (intro >= 0 && !paused && (intro += frameDt) > INTRO_SECONDS) intro = -1;
+    const cine = cinematic();
+    document.body.classList.toggle('cinema', cine);
+    cineTag.textContent = replay.active ? 'REPLAY' : 'HOME v AWAY';
+    const bx = lerp(from.ball.x, to.ball.x, alpha);
+    const by = lerp(from.ball.y, to.ball.y, alpha);
+    const bz = lerp(from.ball.z, to.ball.z, alpha);
     if (curr.phase !== 'goal' && curr.phase !== 'fullTime') happyTeam = null;
     sinceGoal += frameDt;
     // Keepers go for shots just before they arrive (saved or not).
-    const bv = curr.ball;
-    if (curr.phase === 'play' && curr.possessor < 0 && Math.hypot(bv.vx, bv.vz) > 11) {
-      const k = curr.players[bv.vx > 0 ? 11 : 0]; // each keeper guards the goal behind them
+    const bv = to.ball;
+    if (to.phase === 'play' && to.possessor < 0 && Math.hypot(bv.vx, bv.vz) > 11) {
+      const k = to.players[bv.vx > 0 ? 11 : 0]; // each keeper guards the goal behind them
       const t = (k.x - bv.x) / bv.vx;
       const z = bv.z + bv.vz * t;
       if (t > 0 && t < 0.2 && Math.abs(z - k.z) < 2.6 && Math.abs(z) < 3) keeperSave(k.id, k.x, Math.max(0, bv.y + bv.vy * t - 4.9 * t * t), z);
     }
     const ballScene = { x: bx, y: by, z: bz };
-    let me: PlayerState = curr.players[controlled];
-    for (let i = 0; i < curr.players.length; i++) {
-      const s = interpPlayer(prev.players[i], curr.players[i], alpha);
-      const mood = happyTeam === null || s.off > 0 ? null : s.team === happyTeam ? 'celebrate' : 'dejected';
-      playerViews[i].update(s, frameDt, { ball: ballScene, hasBall: curr.possessor === i }, mood);
+    let me: PlayerState = to.players[controlled];
+    for (let i = 0; i < to.players.length; i++) {
+      const s = interpPlayer(from.players[i], to.players[i], alpha);
+      const mood = happyTeam === null || (shown && to.phase !== 'goal') || s.off > 0 ? null : s.team === happyTeam ? 'celebrate' : 'dejected';
+      playerViews[i].update(s, dt, { ball: ballScene, hasBall: to.possessor === i }, mood);
       if (i === controlled) me = s;
     }
-    selector.root.visible = curr.phase !== 'goal' && curr.phase !== 'fullTime';
+    selector.root.visible = curr.phase !== 'goal' && curr.phase !== 'fullTime' && intro < 0;
     selector.update(me, frameDt);
     // Markers under the other people playing.
     const others: number[] = guest
@@ -690,7 +753,7 @@ async function start(): Promise<void> {
     otherMarkers.forEach((m, i) => {
       const id = others[i];
       m.root.visible = id !== undefined && id >= 0 && !!curr.players[id] && selector.root.visible;
-      if (m.root.visible) m.update(interpPlayer(prev.players[id], curr.players[id], alpha), frameDt);
+      if (m.root.visible) m.update(interpPlayer(prev.players[id], curr.players[id], liveAlpha), frameDt);
     });
     const raw = curr.players[controlled];
     input.showCharge(raw.chargeKind, raw.charge);
@@ -698,8 +761,11 @@ async function start(): Promise<void> {
     const theyHaveIt = curr.possessor >= 0 && curr.players[curr.possessor].team !== myTeam;
     input.setPassLabel(theyHaveIt ? 'TACKLE' : 'PASS');
 
-    umpires.update(bx, by, bz, frameDt);
-    ballView.update(bx, by, bz, curr.ball.vx, curr.ball.vz, frameDt);
+    umpires.update(bx, by, bz, dt);
+    ballView.update(bx, by, bz, to.ball.vx, to.ball.vz, dt);
+    // A hard, low ball skims up a little water.
+    if (by < BALL.radius * 1.6 && Math.hypot(to.ball.vx, to.ball.vz) > 13 && dt > 0) spray.burst(bx, bz, to.ball.vx * 0.5, to.ball.vz * 0.5, 1);
+    spray.update(dt);
 
     // Aim arrow and pass target while a strike is charging.
     let target: { x: number; z: number } | null = null;
@@ -735,40 +801,26 @@ async function start(): Promise<void> {
     }
     targetRing.update(target, frameDt);
 
-    // Camera follows a blend of ball and controlled player, clamped to the pitch.
-    // Guests on the away team watch from the far side, so they attack to the right too.
-    let lookX = lerp(bx, me.x, 0.35);
-    let lookZ = lerp(bz, me.z, 0.35);
-    // Keep the goal in frame for corners, strokes and one-on-ones.
-    const fixed = curr.setPiece?.kind === 'shortCorner' || curr.setPiece?.kind === 'stroke';
-    const oneOnOne = curr.shootout !== null && curr.phase !== 'fullTime';
-    if (fixed || oneOnOne || curr.corner) {
-      const goalX = Math.sign(bx || 1) * HALF_LENGTH;
-      lookX = lerp(goalX, bx, 0.4) - (curr.corner ? Math.sign(goalX) * 4 : 0);
-      lookZ = bz * (curr.corner ? 0.25 : 0.5);
-    }
-    // After a goal, go in close on the scorer.
+    // ---- camera
     const star = curr.phase === 'goal' && sinceGoal > 0.8 && scorer >= 0 ? curr.players[scorer] : null;
-    if (star) {
-      lookX = star.x;
-      lookZ = star.z;
+    if (shown) {
+      const goal = replay.goalSide * HALF_LENGTH;
+      rig.replay(shown.angle, ballScene, goal, flip, frameDt, shown.cut);
+    } else if (star) rig.celebrate(star, frameDt, !wasStar);
+    else {
+      rig.match(curr, ballScene, me, flip, frameDt, wasStar || wasShown);
+      if (intro >= 0) rig.intro(intro / INTRO_SECONDS, flip);
     }
-    const fx = Math.max(-HALF_LENGTH + 5, Math.min(HALF_LENGTH - 5, lookX));
-    const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lookZ));
-    const k = 1 - Math.exp(-frameDt * 4);
-    camTarget.x += (fx - camTarget.x) * k;
-    camTarget.z += (fz - camTarget.z) * k;
-    shake = Math.max(0, shake - frameDt * 1.2);
-    const sx = (Math.random() - 0.5) * shake;
-    const sy = (Math.random() - 0.5) * shake;
-    // Closer for strokes and corners.
-    const wantZoom = star ? 0.5 : curr.setPiece?.kind === 'stroke' ? 0.75 : curr.corner || oneOnOne ? 0.9 : 0.88;
-    zoom += (wantZoom - zoom) * (1 - Math.exp(-frameDt * 2.5));
-    camera.position.set(camTarget.x + sx, 13 * zoom + sy, camTarget.z + 21 * zoom * flip);
-    camera.lookAt(camTarget.x + sx * 0.5, 0, camTarget.z - 1.5 * flip);
-
-    sun.position.set(camTarget.x + 18, 40, camTarget.z + 14);
-    sun.target.position.set(camTarget.x, 0, camTarget.z);
+    document.body.classList.toggle('celebrate', star !== null);
+    wasStar = star !== null && !shown;
+    wasShown = shown !== null;
+    // A building attack gets the crowd up.
+    if (curr.phase === 'play' && curr.possessor >= 0) {
+      const t = curr.players[curr.possessor].team;
+      if (inCircle(t, bx, bz)) stadium.excite(t, 0.45);
+    }
+    stadium.update(frameDt, camera, shown || star ? (star && !shown ? star.x : bx) : rig.target.x, shown || star ? (star && !shown ? star.z : bz) : rig.target.z);
+    if (display.graphics === 'auto' && !paused && auto.sample(frameDt)) applyDisplay();
 
     if (cardTimer > 0 && (cardTimer -= frameDt) <= 0) cardEl.hidden = true;
     if (bannerTimer > 0) {
@@ -777,8 +829,9 @@ async function start(): Promise<void> {
     }
     scoreEl.textContent = `${curr.score[0]} – ${curr.score[1]}`;
     clockEl.textContent = clockText(curr);
+    stadium.setScreen(scoreEl.textContent, clockEl.textContent, shown ? 'REPLAY' : curr.phase === 'goal' ? 'GOAL!' : '');
     // 5 m ring around the ball at set pieces.
-    fiveRing.visible = curr.phase === 'setPiece' && !HINTS[curr.setPiece?.kind ?? 'freeHit'];
+    fiveRing.visible = !cine && curr.phase === 'setPiece' && !HINTS[curr.setPiece?.kind ?? 'freeHit'];
     if (fiveRing.visible) fiveRing.position.set(curr.ball.x, 0.02, curr.ball.z);
 
     renderer.render(scene, camera);
@@ -817,6 +870,10 @@ async function start(): Promise<void> {
     sim,
     get snapshot() {
       return curr;
+    },
+    renderer,
+    get intro() {
+      return intro;
     },
     get controlled() {
       return controlled;

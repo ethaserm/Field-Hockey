@@ -236,7 +236,7 @@ Each phase ends with a **playable build deployed to a URL you can open on your p
 | **5** | **Online multiplayer v1** ✅ | Host-authoritative online play over the Claude artifact's `room` (presence) channel: invite codes, open-games list, **versus and co-op for up to 4 people**, interpolation, ping display, join/leave mid-match. (A hosted server for public-link players is still to do; artifacts can't open WebSockets) |
 | **6** | **Set pieces & fouls** ✅ | Short corners, drag flicks, penalty strokes, shootouts, fouls, advantage, green/yellow/red cards, umpires. (Still to do: a choice of corner routines, a full cinematic camera) |
 | **7** | **Characters & animation** ✅ | Skinned player model built in code (one draw call each), kits with numbers, hair and skin variety, full keeper gear, foot/hand/stick IK, swings, dives, celebrations, umpire signals. (Still to do: skirt kits, more celebrations) |
-| **8** | **Stadium, lighting & camera** | Stadium, turf shading, day/night, broadcast camera system, replays |
+| **8** | **Stadium, lighting & camera** ✅ | Stadium with a reacting crowd, LED boards, floodlights, big screens, wet turf, day/dusk/night, three match cameras, opening sweep, goal close-ups and slow-motion replays, graphics tiers. (Still to do: end-to-end camera, bloom) |
 | **9** | **Audio** | The full sound set, crowd system, music |
 | **10** | **Online multiplayer v2** | **Co-op vs AI**, 2v2/3v3, quick match, friends/nicknames, optional accounts and stats |
 | **11** | **Presentation & modes** | Menus, teams and kits, intros, stats, Tournament mode, Training/skill games |

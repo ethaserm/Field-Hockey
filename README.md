@@ -20,7 +20,9 @@ A polished 3D field hockey game for the browser (mobile first). See [PLAN.md](PL
 | Help | ? | H | |
 | Settings | ⚙ | ` | |
 
-Settings (⚙): opponent difficulty, restart match, assists (Assisted / Semi / Manual), button size and opacity, left-handed layout, vibration, and feel sliders. Sprinting uses stamina, shown as the ring around your player.
+Settings (⚙): opponent difficulty, restart match, camera (Broadcast / Close / High), time of day, graphics quality (Auto steps down if the device can't keep up), goal replays, assists (Assisted / Semi / Manual), button size and opacity, left-handed layout, vibration, and feel sliders. Sprinting uses stamina, shown as the ring around your player.
+
+Goal replays and the opening sweep can be skipped with a tap or key (offline). Add `?nointro` to the URL to turn the sweep off.
 
 On iPhone: Safari → Share → **Add to Home Screen** for fullscreen. Add `?touch` to the URL to see the touch buttons on a PC.
 
@@ -46,6 +48,7 @@ packages/
   shared/  constants (pitch to FIH scale), types, PlayerCommand, online wire format (net.ts)
   sim/     pure TS game simulation: fixed 60 Hz ticks, Rapier physics, no rendering
   client/  Three.js rendering, input, HUD, PWA, online play (src/net, src/online.ts),
+           stadium (src/stadium.ts), cameras (src/camera.ts), replays (src/replay.ts),
            player model (src/character-mesh.ts) and animation (src/character.ts)
   server/  headless AI vs AI match runner
 ```

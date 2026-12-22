@@ -363,3 +363,12 @@ body.net-guest #tune-restart, body.net-guest #tuning .match [data-d], body.net-g
 #card { position: absolute; top: calc(52px + var(--safe-t)); left: calc(10px + var(--safe-l)); display: flex; align-items: center; gap: 9px; padding: 8px 14px 8px 10px; border-radius: 8px; background: rgba(14, 36, 64, 0.9); font-weight: 800; font-size: 13px; }
 #card::before { content: ''; width: 14px; height: 20px; border-radius: 2px; background: var(--card); transform: rotate(-8deg); }
 #card[hidden] { display: none; }
+
+/* Replays and the opening sweep: film bars, no controls. */
+#cine { position: absolute; left: 50%; bottom: calc(7vh + 12px); transform: translateX(-50%); padding: 6px 16px; font-weight: 900; font-style: italic; font-size: 22px; letter-spacing: 0.08em; background: rgba(14, 36, 64, 0.85); border-left: 5px solid #e8463c; border-right: 5px solid #f5c542; opacity: 0; transition: opacity 0.25s; }
+#hud::before, #hud::after { content: ''; position: absolute; left: 0; right: 0; height: 0; background: #000; transition: height 0.3s; }
+#hud::before { top: 0; }
+#hud::after { bottom: 0; }
+body.cinema #hud::before, body.cinema #hud::after { height: 7vh; }
+body.cinema #cine { opacity: 1; }
+body.celebrate #buttons, body.celebrate #joystick, body.cinema #debug, body.cinema #buttons, body.cinema #joystick, body.cinema #scoreboard, body.cinema #banner { visibility: hidden; }
