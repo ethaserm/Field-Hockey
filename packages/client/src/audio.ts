@@ -90,12 +90,12 @@ export class Sfx {
   }
 
   /** Stick on ball. Harder strikes are louder and deeper. */
-  strike(kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip', speed: number): void {
+  strike(kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip' | 'flick', speed: number): void {
     const ctx = this.ready();
     if (!ctx) return;
     const t = ctx.currentTime;
     const p = Math.min(1, speed / 35);
-    if (kind === 'push' || kind === 'chip') {
+    if (kind === 'push' || kind === 'chip' || kind === 'flick') {
       this.noise(ctx, t, 0.06, 'bandpass', 2400, 1.5, 0.35);
       this.tone(ctx, t, 0.05, 'triangle', 900, 500, 0.25);
     } else {

@@ -100,6 +100,10 @@ export interface PlayerState {
   sinceStrike: number;
   /** 0..1: sprinting uses it up, it comes back while jogging. */
   stamina: number;
+  /** Highest card shown: 0 none, 1 green, 2 yellow, 3 red. */
+  card: number;
+  /** Seconds of suspension left (0 = on the pitch). */
+  off: number;
 }
 
 export interface BallState {
@@ -113,9 +117,19 @@ export interface BallState {
 
 /** play = ball live; setPiece = ball placed, waiting for the taker; goal/noGoal/out = dead ball
  *  (banner showing); break = between quarters; fullTime = match over. */
-export type MatchPhase = 'play' | 'setPiece' | 'goal' | 'noGoal' | 'out' | 'break' | 'fullTime';
+export type MatchPhase = 'play' | 'setPiece' | 'goal' | 'noGoal' | 'out' | 'foul' | 'break' | 'fullTime';
 
-export type RestartKind = 'pushBack' | 'freeHit' | 'sixteen' | 'longCorner';
+export type RestartKind = 'pushBack' | 'freeHit' | 'sixteen' | 'longCorner' | 'shortCorner' | 'stroke' | 'shootout';
+
+/** One-on-ones after a drawn match. */
+export interface Shootout {
+  /** Team attacking now. */
+  team: TeamId;
+  goals: [number, number];
+  taken: [number, number];
+  /** Seconds left in this attempt. */
+  time: number;
+}
 
 export interface SetPiece {
   kind: RestartKind;
@@ -139,11 +153,14 @@ export interface SimSnapshot {
   clock: number;
   quarterSeconds: number;
   setPiece: SetPiece | null;
+  /** A short corner is being played out. */
+  corner: boolean;
+  shootout: Shootout | null;
 }
 
 /** Things that happened during a tick, for sound, camera and UI effects. */
 export type SimEvent =
-  | { type: 'strike'; player: number; kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip'; speed: number; target: number }
+  | { type: 'strike'; player: number; kind: 'push' | 'hit' | 'shot' | 'lift' | 'chip' | 'flick'; speed: number; target: number }
   | { type: 'trap'; player: number }
   | { type: 'drag'; player: number }
   | { type: 'knock'; player: number }
@@ -151,6 +168,11 @@ export type SimEvent =
   | { type: 'save'; player: number; speed: number }
   | { type: 'bounce'; surface: 'backboard' | 'post' | 'board' | 'net' | 'player' | 'ground'; speed: number }
   | { type: 'goal'; team: TeamId }
+  | { type: 'foul'; player: number; reason: string; award: RestartKind; awardTeam: TeamId }
+  /** Fouled, but `team` still has the ball: play on. */
+  | { type: 'advantage'; team: TeamId }
+  /** 1 green, 2 yellow, 3 red. */
+  | { type: 'card'; player: number; card: number }
   | { type: 'noGoal'; team: TeamId; reason: string; award: RestartKind; awardTeam: TeamId }
   | { type: 'out'; award: RestartKind; awardTeam: TeamId }
   /** Ball placed for a restart; `taker` has it. */
@@ -158,6 +180,6 @@ export type SimEvent =
   /** The set piece was taken: play is live again. */
   | { type: 'restart' }
   | { type: 'quarterEnd'; quarter: number }
-  | { type: 'fullTime'; score: [number, number] };
+  | { type: 'fullTime'; score: [number, number]; shootout: [number, number] | null };
 
 export * from './net';

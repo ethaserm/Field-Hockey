@@ -15,7 +15,7 @@ import type {
 import { emptyCommand } from './index';
 
 /** Bumped when the wire format changes: different versions don't play together. */
-export const NET_VERSION = 1;
+export const NET_VERSION = 2;
 /** The host sends a snapshot every this many ticks (30 per second). */
 export const SNAPSHOT_EVERY = 2;
 /** Events stay in snapshots this long so a dropped message doesn't lose a goal. */
@@ -25,8 +25,8 @@ export const MAX_HUMANS = 4;
 
 export type GameMode = 'versus' | 'coop';
 
-const PHASES: MatchPhase[] = ['play', 'setPiece', 'goal', 'noGoal', 'out', 'break', 'fullTime'];
-const RESTARTS: RestartKind[] = ['pushBack', 'freeHit', 'sixteen', 'longCorner'];
+const PHASES: MatchPhase[] = ['play', 'setPiece', 'goal', 'noGoal', 'out', 'foul', 'break', 'fullTime'];
+const RESTARTS: RestartKind[] = ['pushBack', 'freeHit', 'sixteen', 'longCorner', 'shortCorner', 'stroke', 'shootout'];
 const KINDS: ChargeKind[] = [null, 'pass', 'shoot', 'lift'];
 
 const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
@@ -66,8 +66,8 @@ export function decodeCommand(v: unknown): PlayerCommand {
 
 // ----------------------------------------------------------------- snapshots
 
-const HEAD = 20;
-const PER_PLAYER = 10;
+const HEAD = 28;
+const PER_PLAYER = 12;
 
 export function encodeSnapshot(s: SimSnapshot): number[] {
   const sp = s.setPiece;
@@ -93,6 +93,14 @@ export function encodeSnapshot(s: SimSnapshot): number[] {
     Math.round(b.vy * 100),
     Math.round(b.vz * 100),
     s.players.length,
+    s.corner ? 1 : 0,
+    s.shootout ? 1 : 0,
+    s.shootout?.team ?? 0,
+    s.shootout?.goals[0] ?? 0,
+    s.shootout?.goals[1] ?? 0,
+    s.shootout?.taken[0] ?? 0,
+    s.shootout?.taken[1] ?? 0,
+    Math.round((s.shootout?.time ?? 0) * 100),
   ];
   for (const p of s.players) {
     out.push(
@@ -106,6 +114,8 @@ export function encodeSnapshot(s: SimSnapshot): number[] {
       Math.round(Math.min(p.sinceStrike, 99) * 100),
       Math.round(p.stamina * 100),
       p.team,
+      p.card,
+      Math.ceil(Math.min(p.off, 9999)),
     );
   }
   return out;
@@ -116,7 +126,7 @@ export function decodeSnapshot(v: unknown): SimSnapshot | null {
   if (!Array.isArray(v) || v.length < HEAD) return null;
   const n = int(v[19], 0, 22);
   if (v.length !== HEAD + n * PER_PLAYER) return null;
-  const spKind = int(v[8], -1, 3, -1);
+  const spKind = int(v[8], -1, RESTARTS.length - 1, -1);
   const players: PlayerState[] = [];
   for (let i = 0; i < n; i++) {
     const o = HEAD + i * PER_PLAYER;
@@ -134,6 +144,8 @@ export function decodeSnapshot(v: unknown): SimSnapshot | null {
       ballSide: kb & 1 ? 1 : -1,
       sinceStrike: clamp(num(v[o + 7]) / 100, 0, 99),
       stamina: clamp(num(v[o + 8]) / 100, 0, 1),
+      card: int(v[o + 10], 0, 3),
+      off: int(v[o + 11], 0, 9999),
     });
   }
   return {
@@ -155,6 +167,16 @@ export function decodeSnapshot(v: unknown): SimSnapshot | null {
             z: clamp(num(v[11]) / 100, -40, 40),
             taker: int(v[12], -1, n - 1, -1),
           },
+    corner: num(v[20]) === 1,
+    shootout:
+      num(v[21]) === 1
+        ? {
+            team: team(v[22]),
+            goals: [int(v[23], 0, 99), int(v[24], 0, 99)],
+            taken: [int(v[25], 0, 99), int(v[26], 0, 99)],
+            time: clamp(num(v[27]) / 100, 0, 60),
+          }
+        : null,
     ball: {
       x: clamp(num(v[13]) / 1000, -60, 60),
       y: clamp(num(v[14]) / 1000, -1, 30),
@@ -171,7 +193,7 @@ export function decodeSnapshot(v: unknown): SimSnapshot | null {
 type FieldKind = 'p' | 'n' | 'b' | 't' | 's' | 'r' | 'k' | 'f';
 // p = player id, n = number, b = boolean, t = team, s = short text, r = restart kind,
 // k = strike kind, f = bounce surface
-const STRIKES = ['push', 'hit', 'shot', 'lift', 'chip'] as const;
+const STRIKES = ['push', 'hit', 'shot', 'lift', 'chip', 'flick'] as const;
 const SURFACES = ['backboard', 'post', 'board', 'net', 'player', 'ground'] as const;
 const EVENT_FIELDS: Record<SimEvent['type'], [string, FieldKind][]> = {
   strike: [['player', 'p'], ['kind', 'k'], ['speed', 'n'], ['target', 'p']],
@@ -182,12 +204,15 @@ const EVENT_FIELDS: Record<SimEvent['type'], [string, FieldKind][]> = {
   save: [['player', 'p'], ['speed', 'n']],
   bounce: [['surface', 'f'], ['speed', 'n']],
   goal: [['team', 't']],
+  foul: [['player', 'p'], ['reason', 's'], ['award', 'r'], ['awardTeam', 't']],
+  advantage: [['team', 't']],
+  card: [['player', 'p'], ['card', 'n']],
   noGoal: [['team', 't'], ['reason', 's'], ['award', 'r'], ['awardTeam', 't']],
   out: [['award', 'r'], ['awardTeam', 't']],
   setPiece: [['kind', 'r'], ['team', 't'], ['taker', 'p']],
   restart: [],
   quarterEnd: [['quarter', 'n']],
-  fullTime: [['s0', 'n'], ['s1', 'n']],
+  fullTime: [['s0', 'n'], ['s1', 'n'], ['p0', 'n'], ['p1', 'n']],
 };
 const EVENT_TYPES = Object.keys(EVENT_FIELDS) as SimEvent['type'][];
 
@@ -201,7 +226,7 @@ export interface NetEvent {
 export function encodeEvent(e: NetEvent): (number | string)[] {
   const ev = e.event as unknown as Record<string, unknown>;
   const flat: Record<string, unknown> =
-    e.event.type === 'fullTime' ? { s0: e.event.score[0], s1: e.event.score[1] } : ev;
+    e.event.type === 'fullTime' ? { s0: e.event.score[0], s1: e.event.score[1], p0: e.event.shootout?.[0] ?? -1, p1: e.event.shootout?.[1] ?? -1 } : ev;
   const out: (number | string)[] = [e.seq, e.tick, EVENT_TYPES.indexOf(e.event.type)];
   for (const [name, kind] of EVENT_FIELDS[e.event.type]) {
     const v = flat[name];
@@ -228,7 +253,7 @@ export function decodeEvent(v: unknown, players = 22): NetEvent | null {
     if (kind === 's') o[name] = typeof x === 'string' ? x.slice(0, 60) : '';
     else if (kind === 'b') o[name] = num(x) === 1;
     else if (kind === 't') o[name] = team(x);
-    else if (kind === 'r') o[name] = RESTARTS[int(x, 0, 3)];
+    else if (kind === 'r') o[name] = RESTARTS[int(x, 0, RESTARTS.length - 1)];
     else if (kind === 'k') o[name] = STRIKES[int(x, 0, STRIKES.length - 1)];
     else if (kind === 'f') o[name] = SURFACES[int(x, 0, SURFACES.length - 1)];
     else if (kind === 'p') o[name] = int(x, -1, players - 1, -1);
@@ -236,8 +261,11 @@ export function decodeEvent(v: unknown, players = 22): NetEvent | null {
   });
   if (type === 'fullTime') {
     o.score = [int(o.s0, 0, 99), int(o.s1, 0, 99)];
+    o.shootout = num(o.p0, -1) < 0 ? null : [int(o.p0, 0, 99), int(o.p1, 0, 99)];
     delete o.s0;
     delete o.s1;
+    delete o.p0;
+    delete o.p1;
   }
   return { seq: int(v[0], 0, 1e9), tick: int(v[1], 0, 1e9), event: o as unknown as SimEvent };
 }

@@ -19,6 +19,7 @@ import {
   type PlayerState,
   type RestartKind,
   type SetPiece,
+  type Shootout,
   type SimEvent,
   type SimSnapshot,
   type TeamId,
@@ -98,13 +99,25 @@ export interface SimOptions {
   seed?: number;
   /** Real seconds per quarter. Default 180 (shown as a scaled 15:00 clock). */
   quarterSeconds?: number;
+  /** Settle a drawn match with a shootout. Default no. */
+  shootouts?: boolean;
 }
 
 /** Distance opponents must give at a free hit. */
 export const FIVE_METRES = 5;
 /** Which team pushes back to start each quarter (they swap at half-time). */
 const QUARTER_PUSHBACK: TeamId[] = [0, 1, 1, 0];
-const DEAD_BALL_SECONDS = { goal: 3, noGoal: 2.2, out: 1.4, break: 3.5 };
+const DEAD_BALL_SECONDS = { goal: 3, noGoal: 2.2, out: 1.4, foul: 1.9, break: 3.5 };
+/** Seconds each attacker gets in a shootout. */
+const SHOOTOUT_SECONDS = 8;
+const SHOOTOUT_ROUNDS = 5;
+/** Shirt order for shootout attempts and strokes (index within the team). */
+const PENALTY_ORDER = [9, 8, 10, 7, 6, 5, 3, 2, 4, 1];
+/** Set pieces where everybody stands still until the ball is played. */
+const isFixed = (k: RestartKind) => k === 'shortCorner' || k === 'stroke' || k === 'shootout';
+/** Attackers choose the side; take it from the far side of their own camera, clear of the touch buttons. */
+const cornerZ = (t: TeamId) => (t === 0 ? -1 : 1) * (PITCH.goalWidth / 2 + 10);
+const other = (t: TeamId): TeamId => (t === 0 ? 1 : 0);
 /** A team that can't control the ball yet (no AI until phase 3) takes its set pieces automatically. */
 const AUTO_TAKE_SECONDS = 1.1;
 
@@ -122,7 +135,19 @@ export class Sim {
   clock: number;
   quarterSeconds: number;
   setPiece: SetPiece | null = null;
+  /** A short corner being played: has the ball left the circle, and shots so far. */
+  corner: { team: TeamId; out: boolean; shots: number; age: number } | null = null;
+  /** A penalty stroke in flight. */
+  stroke: { team: TeamId; age: number } | null = null;
+  shootout: Shootout | null = null;
+  /** Play a shootout if the match ends level. */
+  shootouts: boolean;
 
+  /** A foul the umpire is holding back while the fouled team keeps the ball. */
+  private advantage: { until: number; team: TeamId; whistle: () => void } | null = null;
+  private lastStrike: { player: number; team: TeamId; kind: string; x: number; z: number; tick: number } | null = null;
+  /** The match ends when the current dead-ball phase does (shootout decided). */
+  private finishing = false;
   private phaseTimer = 0;
   /** Restart to set up when the current dead-ball phase ends. */
   private next: { kind: RestartKind; team: TeamId; x: number; z: number } | null = null;
@@ -149,6 +174,7 @@ export class Sim {
     this.rng = mulberry32(opts.seed ?? 12345);
     this.possessTeams = new Set(opts.possessTeams ?? [0, 1]);
     this.quarterSeconds = opts.quarterSeconds ?? 180;
+    this.shootouts = opts.shootouts ?? false;
     this.clock = this.quarterSeconds;
     this.world = new RAPIER.World({ x: 0, y: -G, z: 0 });
     this.world.timestep = DT;
@@ -193,7 +219,10 @@ export class Sim {
     this.quarterSeconds = quarterSeconds;
     this.score = [0, 0];
     this.quarter = 1;
-    for (const p of this.players) p.state.stamina = 1;
+    for (const p of this.players) Object.assign(p.state, { stamina: 1, card: 0, off: 0 });
+    this.shootout = null;
+    this.finishing = false;
+    this.next = null;
     this.clock = this.quarterSeconds;
     this.beginSetPiece({ kind: 'pushBack', team: QUARTER_PUSHBACK[0], x: 0, z: 0 });
   }
@@ -215,7 +244,7 @@ export class Sim {
     this.surfaces.set(collider.handle, 'player');
     this.playerByCollider.set(collider.handle, id);
     return {
-      state: { id, team, x, z, vx: 0, vz: 0, facing, charge: 0, chargeKind: null, ballSide: 1, sinceStrike: 99, stamina: 1 },
+      state: { id, team, x, z, vx: 0, vz: 0, facing, charge: 0, chargeKind: null, ballSide: 1, sinceStrike: 99, stamina: 1, card: 0, off: 0 },
       home: { x, z, facing },
       body,
       collider,
@@ -311,7 +340,7 @@ export class Sim {
     let best = -1;
     let bestScore = Infinity;
     for (const o of this.players) {
-      if (o === p || o.state.team !== p.state.team) continue;
+      if (o === p || o.state.team !== p.state.team || o.state.off > 0) continue;
       const dx = o.state.x - p.state.x;
       const dz = o.state.z - p.state.z;
       const d = Math.hypot(dx, dz);
@@ -333,7 +362,7 @@ export class Sim {
     let best = -1;
     let bestD = Infinity;
     for (const p of this.players) {
-      if (p.state.team !== team || p.state.id === exclude || this.isKeeper(p.state.id)) continue;
+      if (p.state.team !== team || p.state.id === exclude || p.state.off > 0 || this.isKeeper(p.state.id)) continue;
       const d = Math.hypot(p.state.x - b.x, p.state.z - b.z);
       if (d < bestD) {
         bestD = d;
@@ -361,6 +390,7 @@ export class Sim {
     if (live) {
       this.updatePossession();
       this.keeperSaves();
+      this.updateRules();
     }
 
     this.applyTurfDrag();
@@ -370,10 +400,11 @@ export class Sim {
     this.world.step(this.eventQueue);
     this.drainCollisions(preSpeed, preV.y);
 
-    if (live) {
+    // A whistle during the tick (foul) already stopped play.
+    if (this.phase === 'play' || this.phase === 'setPiece') {
       this.checkBallOut();
       this.updateCircleTouch();
-    } else if (this.phase !== 'fullTime') {
+    } else if (!live && this.phase !== 'fullTime') {
       this.updatePhaseTimer();
     }
     if (this.phase === 'play') this.updateClock();
@@ -385,6 +416,11 @@ export class Sim {
     const s = p.state;
     const carrying = this.possessor === s.id;
     s.sinceStrike += DT;
+    if (s.off > 0) {
+      this.serveSuspension(p);
+      return;
+    }
+    const frozen = this.isFrozen(s.id);
 
     // Movement: accelerate towards the desired velocity, capped by jog or sprint speed.
     let mx = cmd.moveX;
@@ -396,15 +432,15 @@ export class Sim {
     }
     // Sprinting costs stamina; a tired player can barely sprint.
     const moving = Math.hypot(cmd.moveX, cmd.moveZ) > 0.3;
-    const sprinting = cmd.sprint && moving;
+    const sprinting = cmd.sprint && moving && !frozen;
     if (sprinting) s.stamina = Math.max(0, s.stamina - TUNING.staminaDrain * DT);
     else s.stamina = Math.min(1, s.stamina + TUNING.staminaRegen * DT * (moving ? 1 : 1.6));
     const fresh = clamp(s.stamina / 0.3, 0, 1);
     let maxSpeed = sprinting ? PLAYER.jogSpeed + (PLAYER.sprintSpeed - PLAYER.jogSpeed) * (0.25 + 0.75 * fresh) : PLAYER.jogSpeed;
     if (carrying) maxSpeed *= TUNING.dribbleSpeed;
     if (s.chargeKind) maxSpeed *= 0.6; // set your feet to strike
-    const tvx = mx * maxSpeed;
-    const tvz = mz * maxSpeed;
+    const tvx = frozen ? 0 : mx * maxSpeed;
+    const tvz = frozen ? 0 : mz * maxSpeed;
     const dvx = tvx - s.vx;
     const dvz = tvz - s.vz;
     const dv = Math.hypot(dvx, dvz);
@@ -427,7 +463,8 @@ export class Sim {
     // Turn to face the direction of travel (or the stick direction when standing still).
     const speed = Math.hypot(s.vx, s.vz);
     let targetFacing: number | null = null;
-    if (speed > 0.4) targetFacing = Math.atan2(-s.vz, s.vx);
+    if (frozen) targetFacing = null;
+    else if (speed > 0.4) targetFacing = Math.atan2(-s.vz, s.vx);
     else if (mag > 0.3) targetFacing = Math.atan2(-mz, mx);
     if (targetFacing !== null) {
       const diff = Math.atan2(Math.sin(targetFacing - s.facing), Math.cos(targetFacing - s.facing));
@@ -445,15 +482,24 @@ export class Sim {
       return;
     }
 
+    // Standing still at a corner or stroke: only the taker may play the ball.
+    const fixedTaker = this.setPiece !== null && isFixed(this.setPiece.kind) && this.setPiece.taker === s.id;
+    if (frozen && !(fixedTaker && this.setPiece!.kind !== 'shootout')) {
+      s.charge = 0;
+      s.chargeKind = null;
+      p.pending = null;
+      return;
+    }
+
     // Skill (tap): drag the ball across to the other side of the stick.
-    if (cmd.skill && !p.prev.skill && carrying && p.dragCooldown <= 0) {
+    if (cmd.skill && !p.prev.skill && carrying && !frozen && p.dragCooldown <= 0) {
       s.ballSide = s.ballSide === 1 ? -1 : 1;
       p.dragCooldown = 0.15;
       this.events.push({ type: 'drag', player: s.id });
     }
 
     // Knock-on: push the ball into space ahead and chase it.
-    if (cmd.knock && !p.prev.knock && carrying) {
+    if (cmd.knock && !p.prev.knock && carrying && !frozen) {
       const aim = this.aimOf(s, mx, mz, mag);
       const b = this.ball.translation();
       const sp = TUNING.knockSpeed + Math.max(0, s.vx * aim.x + s.vz * aim.z);
@@ -526,6 +572,11 @@ export class Sim {
   private strike(p: Player, kind: Exclude<ChargeKind, null>, charge: number, aimX: number, aimZ: number): void {
     const s = p.state;
     const b = this.ball.translation();
+    // Corners are pushed in and strokes are flicked, whichever button you use.
+    const injecting = this.setPiece?.kind === 'shortCorner';
+    if (injecting) kind = 'pass';
+    const penalty = this.setPiece?.kind === 'stroke';
+    const flick = penalty || (kind === 'lift' && charge >= 0.25 && inCircle(s.team, b.x, b.z));
     let dirX = aimX;
     let dirZ = aimZ;
     let speed = 0;
@@ -550,7 +601,10 @@ export class Sim {
       return aimAt(sp.x + t.vx * time, sp.z + t.vz * time);
     };
 
-    if (kind === 'pass') {
+    if (flick) {
+      eventKind = 'flick';
+      ({ dirX, dirZ, speed, vy } = this.flick(s, b, charge, aimZ));
+    } else if (kind === 'pass') {
       target = this.findPassTarget(p, aimX, aimZ, 3, 50);
       if (charge < 0.3) {
         eventKind = 'push';
@@ -558,6 +612,7 @@ export class Sim {
           const t = this.players[target].state;
           const d = Math.hypot(t.x - b.x, t.z - b.z);
           speed = clamp(TUNING.pushArrival + d * TUNING.pushPerMetre, TUNING.pushMin, TUNING.pushMax);
+          if (injecting) speed = Math.min(speed * 1.2, TUNING.trapSpeed);
           leadTarget(target, speed);
         } else {
           speed = lerp(TUNING.pushMin, TUNING.pushMax, 0.45);
@@ -614,6 +669,7 @@ export class Sim {
       }
     }
 
+    if (this.shootout) target = -1; // nobody to pass to
     this.ball.setLinvel({ x: dirX * speed, y: vy, z: dirZ * speed }, true);
     this.ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
     // Lift the ball a touch so a raised strike doesn't scrape the turf on the first tick.
@@ -625,6 +681,8 @@ export class Sim {
     p.noTrapUntil = this.tick + 18;
     s.sinceStrike = 0;
     this.passTarget = target;
+    this.lastStrike = { player: s.id, team: s.team, kind: eventKind, x: b.x, z: b.z, tick: this.tick };
+    if (this.corner && this.corner.team === s.team && (eventKind === 'shot' || eventKind === 'flick')) this.corner.shots++;
     this.events.push({ type: 'strike', player: s.id, kind: eventKind, speed: Math.hypot(speed, vy), target });
   }
 
@@ -663,6 +721,7 @@ export class Sim {
     let bestD = TUNING.controlRadius;
     for (const p of this.players) {
       if (!this.possessTeams.has(p.state.team) || this.tick < p.noTrapUntil) continue;
+      if (p.state.off > 0 || (!this.setPiece && this.isFrozen(p.state.id))) continue;
       if (this.setPiece && p.state.team !== this.setPiece.team) continue;
       const rel = Math.hypot(v.x - p.state.vx, v.z - p.state.vz);
       if (rel > TUNING.trapSpeed) continue;
@@ -720,6 +779,7 @@ export class Sim {
       const pid = this.playerByCollider.get(other);
       if (pid !== undefined) {
         const b = this.ball.translation();
+        this.checkFeet(this.players[pid], preSpeed, b);
         this.touch(this.players[pid].state.team, b.x, b.z);
       }
     });
@@ -732,6 +792,7 @@ export class Sim {
   canTackle(p: Player): boolean {
     if (this.possessor < 0 || this.tick < p.tackleUntil) return false;
     if (this.tick - this.possessedAt < TUNING.tackleGrace * 60) return false;
+    if (p.state.off > 0 || this.phase !== 'play') return false;
     const carrier = this.players[this.possessor];
     if (carrier.state.team === p.state.team) return false;
     const b = this.ball.translation();
@@ -761,6 +822,13 @@ export class Sim {
       p.state.ballSide = (b.x - p.state.x) * rx + (b.z - p.state.z) * rz >= 0 ? 1 : -1;
       this.setPossessor(p.state.id);
       this.touch(p.state.team, b.x, b.z);
+    } else if (!this.shootout) {
+      const behind = front < -0.3;
+      const foul = behind ? TUNING.foulBehind : front > 0.3 ? TUNING.foulFront : TUNING.foulSide;
+      if (this.rng() < foul) {
+        const card = behind && this.rng() < TUNING.cardChance;
+        this.callFoul(p, behind ? 'Tackle from behind' : 'Stick tackle', b.x, b.z, { behind, card, advantage: true });
+      }
     }
     return true;
   }
@@ -771,8 +839,10 @@ export class Sim {
     const n = this.players.length;
     for (let i = 0; i < n; i++) {
       const a = this.players[i].state;
+      if (a.off > 0) continue;
       for (let j = i + 1; j < n; j++) {
         const c = this.players[j].state;
+        if (c.off > 0) continue;
         const dx = c.x - a.x;
         const dz = c.z - a.z;
         const d2 = dx * dx + dz * dz;
@@ -809,6 +879,7 @@ export class Sim {
     if (speed < 8 || b.y > 1.8) return;
     for (const p of this.players) {
       if (!this.isKeeper(p.state.id) || this.tick < p.noTrapUntil) continue;
+      if (this.isFrozen(p.state.id)) continue;
       const own = -attackDir(p.state.team); // direction of the goal they guard
       if (v.x * own < 3) continue;
       const d = Math.hypot(b.x - p.state.x, b.z - p.state.z);
@@ -868,7 +939,13 @@ export class Sim {
       const offDefender = t !== null && t.team === defending;
 
       if (Math.abs(b.z) < PITCH.goalWidth / 2 && b.y < PITCH.goalHeight) {
-        if (this.circleTouch === attacking) {
+        const noCorner = this.cornerNoGoal(attacking, b.y);
+        if (this.shootout) {
+          this.endAttempt(this.circleTouch === attacking, 'Not touched in the circle');
+        } else if (noCorner) {
+          this.events.push({ type: 'noGoal', team: attacking, reason: noCorner, award: sixteen.kind, awardTeam: defending });
+          this.deadBall('noGoal', sixteen);
+        } else if (this.circleTouch === attacking) {
           this.score[attacking]++;
           this.events.push({ type: 'goal', team: attacking });
           this.deadBall('goal', { kind: 'pushBack', team: defending, x: 0, z: 0 });
@@ -880,12 +957,15 @@ export class Sim {
         }
         return;
       }
+      if (this.shootout) return this.endAttempt(false, 'Off target');
+      if (this.stroke) return this.strokeMissed();
       const award = offDefender ? longCorner : sixteen;
       this.events.push({ type: 'out', award: award.kind, awardTeam: award.team });
       this.deadBall('out', award);
       return;
     }
 
+    if (this.shootout) return this.endAttempt(false, 'Out of play');
     // Sideline: free hit to the other team, on the line where it went out.
     const team: TeamId = t ? (t.team === 0 ? 1 : 0) : 0;
     const award = { kind: 'freeHit' as const, team, x: clamp(b.x, -HALF_LENGTH + 0.5, HALF_LENGTH - 0.5), z: Math.sign(b.z) * (HALF_WIDTH - 0.25) };
@@ -894,31 +974,53 @@ export class Sim {
   }
 
   private updateClock(): void {
+    // Corners, strokes and shootouts are always played out.
+    if (this.corner || this.stroke || this.shootout) return;
     this.clock -= DT;
     if (this.clock > 0) return;
     this.clock = 0;
     this.events.push({ type: 'quarterEnd', quarter: this.quarter });
     if (this.quarter >= 4) {
-      this.phase = 'fullTime';
-      this.setPossessor(-1);
-      this.events.push({ type: 'fullTime', score: [this.score[0], this.score[1]] });
+      if (this.shootouts && this.score[0] === this.score[1]) {
+        this.shootout = { team: 0, goals: [0, 0], taken: [0, 0], time: SHOOTOUT_SECONDS };
+        this.deadBall('break', this.attemptSpot(0));
+      } else this.finish();
       return;
     }
     this.deadBall('break', { kind: 'pushBack', team: QUARTER_PUSHBACK[this.quarter], x: 0, z: 0 });
   }
 
-  private deadBall(phase: 'goal' | 'noGoal' | 'out' | 'break', next: NonNullable<Sim['next']>): void {
+  private finish(): void {
+    this.phase = 'fullTime';
+    this.setPossessor(-1);
+    this.events.push({
+      type: 'fullTime',
+      score: [this.score[0], this.score[1]],
+      shootout: this.shootout ? [this.shootout.goals[0], this.shootout.goals[1]] : null,
+    });
+  }
+
+  private deadBall(phase: 'goal' | 'noGoal' | 'out' | 'foul' | 'break', next: NonNullable<Sim['next']>): void {
     this.phase = phase;
     this.phaseTimer = DEAD_BALL_SECONDS[phase];
     this.next = next;
     this.setPiece = null;
+    this.corner = null;
+    this.stroke = null;
+    this.advantage = null;
     this.setPossessor(-1);
   }
 
   private updatePhaseTimer(): void {
     this.phaseTimer -= DT;
     if (this.phaseTimer > 0 || !this.next) return;
-    if (this.phase === 'break') {
+    if (this.finishing) {
+      this.finishing = false;
+      this.next = null;
+      this.finish();
+      return;
+    }
+    if (this.phase === 'break' && !this.shootout) {
       this.quarter++;
       this.clock = this.quarterSeconds;
       for (const p of this.players) p.state.stamina = Math.min(1, p.state.stamina + 0.4);
@@ -930,17 +1032,22 @@ export class Sim {
   /** Place the ball, line everyone up and hand the ball to the taker. */
   private beginSetPiece(r: { kind: RestartKind; team: TeamId; x: number; z: number }): void {
     const dir = attackDir(r.team);
-    const facing = dir === 1 ? 0 : Math.PI;
+    let facing = dir === 1 ? 0 : Math.PI;
     let taker: number;
     if (r.kind === 'pushBack') {
-      for (const p of this.players) this.placePlayer(p.state.id, p.home.x, p.home.z, p.home.facing);
+      for (const p of this.players) if (p.state.off <= 0) this.placePlayer(p.state.id, p.home.x, p.home.z, p.home.facing);
       taker = r.team * this.perTeam + Math.min(9, this.perTeam - 1);
+      if (this.players[taker].state.off > 0) taker = this.nearestOutfield(r.team, 0, 0);
+    } else if (isFixed(r.kind)) {
+      ({ taker, facing } = this.layOut(r.kind, r.team, r.x, r.z));
     } else {
       taker = this.nearestOutfield(r.team, r.x, r.z);
     }
     // Stand so the stick is right on the ball (forehand side).
-    const tx = r.x - dir * TUNING.dribbleDistance;
-    const tz = r.z - dir * TUNING.dribbleSide;
+    const fx = Math.cos(facing);
+    const fz = -Math.sin(facing);
+    const tx = r.x - fx * TUNING.dribbleDistance + fz * TUNING.dribbleSide;
+    const tz = r.z - fz * TUNING.dribbleDistance - fx * TUNING.dribbleSide;
     this.placePlayer(taker, tx, tz, facing);
     this.players[taker].state.ballSide = 1;
     for (const p of this.players) {
@@ -952,6 +1059,11 @@ export class Sim {
     this.resetBall(r.x, r.z);
     this.lastTouch = null;
     this.circleTouch = null;
+    this.lastStrike = null;
+    this.advantage = null;
+    this.stroke = null;
+    this.corner = r.kind === 'shortCorner' ? { team: r.team, out: false, shots: 0, age: 0 } : null;
+    if (this.shootout) this.shootout.time = SHOOTOUT_SECONDS;
     this.setPiece = { kind: r.kind, team: r.team, x: r.x, z: r.z, taker };
     this.setPieceTime = 0;
     this.setPieceTaken = false;
@@ -967,6 +1079,7 @@ export class Sim {
     for (const p of this.players) {
       if (p.state.team !== team) continue;
       if (this.perTeam > 1 && p.state.id === team * this.perTeam) continue; // not the keeper
+      if (p.state.off > 0) continue;
       const d = Math.hypot(p.state.x - x, p.state.z - z);
       if (d < bestD) {
         bestD = d;
@@ -979,10 +1092,10 @@ export class Sim {
   /** Opponents give 5 m; at a push-back everyone also stays in their own half. */
   private enforceDistance(): void {
     const sp = this.setPiece;
-    if (!sp) return;
+    if (!sp || isFixed(sp.kind)) return;
     for (const p of this.players) {
       const s = p.state;
-      if (s.id === sp.taker) continue;
+      if (s.id === sp.taker || s.off > 0) continue;
       if (sp.kind === 'pushBack') {
         const own = -attackDir(s.team);
         if (s.x * own < 0) this.placePlayer(s.id, 0, s.z);
@@ -1010,7 +1123,10 @@ export class Sim {
     this.setPieceTime += DT;
     const b = this.ball.translation();
     const moved = Math.hypot(b.x - sp.x, b.z - sp.z) > 1;
-    if (this.setPieceTaken || moved) {
+    // A shootout attempt starts on the whistle, not when the ball moves.
+    const started = sp.kind === 'shootout' ? this.setPieceTime > 1.3 : this.setPieceTaken || moved;
+    if (started) {
+      if (sp.kind === 'stroke') this.stroke = { team: sp.team, age: 0 };
       this.setPiece = null;
       this.phase = 'play';
       this.events.push({ type: 'restart' });
@@ -1020,8 +1136,257 @@ export class Sim {
     if (!this.possessTeams.has(sp.team) && this.setPieceTime >= AUTO_TAKE_SECONDS) {
       const p = this.players[sp.taker];
       if (this.possessor !== sp.taker) this.setPossessor(sp.taker);
-      this.strike(p, 'pass', 0.2, attackDir(sp.team), 0);
+      const f = p.state.facing;
+      this.strike(p, 'pass', sp.kind === 'stroke' ? 0.5 : 0.2, Math.cos(f), -Math.sin(f));
     }
+  }
+
+  // ------------------------------------------------------ fouls and penalties
+
+  /** Players who must stand still: before a corner, stroke or one-on-one, and bystanders during the last two. */
+  isFrozen(id: number): boolean {
+    if (this.setPiece && isFixed(this.setPiece.kind)) return true;
+    if (this.phase !== 'play') return false;
+    if (this.stroke) return id !== other(this.stroke.team) * this.perTeam;
+    if (this.shootout) return id !== this.shootoutTaker && id !== other(this.shootout.team) * this.perTeam;
+    return false;
+  }
+  private shootoutTaker = -1;
+
+  /** Drag flick at goal: the stick picks the side, the charge sets power and height. */
+  private flick(s: PlayerState, b: { x: number; y: number; z: number }, charge: number, aimZ: number) {
+    const gx = attackDir(s.team) * HALF_LENGTH;
+    const err = ((this.rng() * 2 - 1) * TUNING.flickSpread * Math.PI) / 180;
+    const tz = Math.abs(aimZ) > 0.25 ? clamp(aimZ * 1.3, -1, 1) * 1.35 : -Math.sign(b.z || 1) * 1.1;
+    const a = Math.atan2(tz - b.z, gx - b.x) + err;
+    const d = Math.hypot(tz - b.z, gx - b.x);
+    const speed = lerp(TUNING.flickMin, TUNING.flickMax, charge);
+    // Past ~90% it can sail over the bar.
+    const height = lerp(0.3, 1.75, charge) + (this.rng() * 2 - 1) * 0.2 + Math.max(0, charge - 0.88) * 4;
+    // Solve the launch speed that arrives at that height, with the ball's air drag.
+    const k = TUNING.ballDamping;
+    const e = Math.min(0.95, (d * k) / speed);
+    const t = k > 1e-3 ? -Math.log(1 - e) / k : d / speed;
+    const vy = k > 1e-3 ? ((height - b.y + (G * t) / k) * k) / (1 - Math.exp(-k * t)) - G / k : (height - b.y) / t + (G * t) / 2;
+    return { dirX: Math.cos(a), dirZ: Math.sin(a), speed, vy: Math.max(0, vy) };
+  }
+
+  /** The umpire's decision: where the foul was and how bad it was set the punishment. */
+  private callFoul(
+    p: Player,
+    reason: string,
+    x: number,
+    z: number,
+    o: { behind?: boolean; card?: boolean; advantage?: boolean; stroke?: boolean } = {},
+  ): void {
+    if (this.phase !== 'play' || this.advantage || this.stroke || this.shootout) return;
+    const fouled = other(p.state.team);
+    const dir = attackDir(fouled);
+    const toLine = HALF_LENGTH - x * dir;
+    const inC = inCircle(fouled, x, z);
+    const id = p.state.id;
+    let next: NonNullable<Sim['next']>;
+    if (o.stroke || (inC && o.behind && toLine < 9)) {
+      next = { kind: 'stroke', team: fouled, x: dir * (HALF_LENGTH - PITCH.penaltySpot), z: 0 };
+    } else if (inC || (o.behind && o.card && toLine < PITCH.line23)) {
+      next = { kind: 'shortCorner', team: fouled, x: dir * (HALF_LENGTH - 0.1), z: cornerZ(fouled) };
+    } else {
+      // Free hit where it happened, but attackers can't take one within 5 m of the circle.
+      let fx = clamp(x, -HALF_LENGTH + 1, HALF_LENGTH - 1);
+      let fz = clamp(z, -HALF_WIDTH + 0.5, HALF_WIDTH - 0.5);
+      const gz = clamp(fz, -PITCH.goalWidth / 2, PITCH.goalWidth / 2);
+      const du = HALF_LENGTH - fx * dir;
+      const dist = Math.hypot(du, fz - gz) || 1;
+      const min = PITCH.circleRadius + FIVE_METRES;
+      if (dist < min) {
+        fz = clamp(gz + ((fz - gz) / dist) * min, -HALF_WIDTH + 0.5, HALF_WIDTH - 0.5);
+        fx = dir * (HALF_LENGTH - Math.sqrt(Math.max(1, min * min - (fz - gz) ** 2)));
+      }
+      next = { kind: 'freeHit', team: fouled, x: fx, z: fz };
+    }
+    const whistle = () => {
+      this.events.push({ type: 'foul', player: id, reason, award: next.kind, awardTeam: fouled });
+      if (o.card) this.showCard(p);
+      this.deadBall('foul', next);
+    };
+    const stillOurs = this.possessor >= 0 && this.players[this.possessor].state.team === fouled;
+    if (o.advantage && !o.card && next.kind === 'freeHit' && stillOurs) {
+      this.advantage = { until: this.tick + TUNING.advantageTime * 60, team: fouled, whistle };
+      this.events.push({ type: 'advantage', team: fouled });
+    } else whistle();
+  }
+
+  /** Green, then yellow, then red: a spell on the bench (scaled to the quarter length). */
+  private showCard(p: Player): void {
+    const s = p.state;
+    s.card = Math.min(3, s.card + 1);
+    const scale = this.quarterSeconds / 900;
+    s.off = s.card === 1 ? 120 * scale : s.card === 2 ? 300 * scale : 1e6;
+    this.events.push({ type: 'card', player: s.id, card: s.card });
+  }
+
+  /** Sit by the halfway line until the time is up (the clock only runs during play). */
+  private serveSuspension(p: Player): void {
+    const s = p.state;
+    if (this.phase === 'play' && s.card < 3) s.off = Math.max(0, s.off - DT);
+    s.charge = 0;
+    s.chargeKind = null;
+    p.pending = null;
+    const side = -attackDir(s.team);
+    this.placePlayer(s.id, side * (3 + (s.id % this.perTeam) * 1.1), HALF_WIDTH + 2.6, Math.PI / 2);
+  }
+
+  /** The ball has hit someone's body: feet, or a dangerous raised ball. */
+  private checkFeet(p: Player, speed: number, b: { x: number; y: number; z: number }): void {
+    const ls = this.lastStrike;
+    if (this.phase !== 'play' || this.isKeeper(p.state.id) || p.state.off > 0 || speed < 6) return;
+    if (this.possessor >= 0 || !ls || ls.player === p.state.id) return;
+    // Raised hard at an opponent within 5 m: dangerous play by the striker.
+    if (b.y > 0.5 && ls.team !== p.state.team && Math.hypot(b.x - ls.x, b.z - ls.z) < FIVE_METRES) {
+      this.callFoul(this.players[ls.player], 'Dangerous ball', b.x, b.z);
+      return;
+    }
+    if (b.y > 0.5 || this.rng() >= TUNING.footChance) return;
+    // Stopping a goal-bound shot on the line with the body: penalty stroke.
+    const dir = attackDir(ls.team);
+    const goalBound =
+      ls.team !== p.state.team &&
+      (ls.kind === 'shot' || ls.kind === 'flick') &&
+      HALF_LENGTH - b.x * dir < 3.5 &&
+      Math.abs(b.z) < PITCH.goalWidth / 2 &&
+      this.circleTouch === ls.team;
+    this.callFoul(p, goalBound ? 'Foot on the line' : 'Foot', b.x, b.z, { stroke: goalBound });
+  }
+
+  /** Why a corner goal doesn't count, or null if it does. */
+  private cornerNoGoal(attacking: TeamId, y: number): string | null {
+    const c = this.corner;
+    if (!c || c.team !== attacking) return null;
+    if (!c.out) return 'The ball must leave the circle first';
+    if (c.shots === 1 && this.lastStrike?.kind === 'shot' && this.lastTouch?.team === attacking && y > PITCH.backboardHeight) {
+      return 'First hit must stay below the backboard';
+    }
+    return null;
+  }
+
+  /** Advantage, and the end of corners, strokes and shootout attempts. */
+  private updateRules(): void {
+    if (this.phase !== 'play') return;
+    const holder = this.possessor >= 0 ? this.players[this.possessor].state.team : null;
+    const adv = this.advantage;
+    if (adv) {
+      if (this.tick > adv.until) this.advantage = null;
+      else if (holder !== null && holder !== adv.team) {
+        this.advantage = null;
+        adv.whistle();
+        return;
+      }
+    }
+
+    const b = this.ball.translation();
+    const c = this.corner;
+    if (c) {
+      c.age += DT;
+      if (!inCircle(c.team, b.x, b.z)) c.out = true;
+      const u = HALF_LENGTH - b.x * attackDir(c.team);
+      const wide = Math.hypot(u, Math.max(0, Math.abs(b.z) - PITCH.goalWidth / 2));
+      if (c.age > 12 || (holder !== null && holder !== c.team) || wide > PITCH.circleRadius + FIVE_METRES) this.corner = null;
+    }
+    if (this.stroke) {
+      this.stroke.age += DT;
+      const v = this.ball.linvel();
+      const saved = v.x * attackDir(this.stroke.team) < 1;
+      if (holder !== null || saved || this.stroke.age > 2.5) this.strokeMissed();
+    } else if (this.shootout) {
+      this.shootout.time = Math.max(0, this.shootout.time - DT);
+      if (this.shootout.time <= 0) this.endAttempt(false, 'Time is up');
+      else if (holder !== null && holder !== this.shootout.team) this.endAttempt(false, 'Keeper wins it');
+    }
+  }
+
+  /** Saved or off target: the defence restarts with a 16-yard hit. */
+  private strokeMissed(): void {
+    const team = this.stroke!.team;
+    const award = { kind: 'sixteen' as const, team: other(team), x: attackDir(team) * (HALF_LENGTH - 14.63), z: 0 };
+    this.events.push({ type: 'noGoal', team, reason: 'Stroke missed', award: award.kind, awardTeam: award.team });
+    this.deadBall('noGoal', award);
+  }
+
+  /** Go straight to a corner, stroke or shootout (training, tests). */
+  startRestart(kind: RestartKind, team: TeamId): void {
+    const dir = attackDir(team);
+    if (kind === 'shootout') this.shootout = { team, goals: [0, 0], taken: [0, 0], time: SHOOTOUT_SECONDS };
+    if (kind === 'shortCorner') this.beginSetPiece({ kind, team, x: dir * (HALF_LENGTH - 0.1), z: cornerZ(team) });
+    else if (kind === 'stroke') this.beginSetPiece({ kind, team, x: dir * (HALF_LENGTH - PITCH.penaltySpot), z: 0 });
+    else if (kind === 'shootout') this.beginSetPiece(this.attemptSpot(team));
+    else this.beginSetPiece({ kind, team, x: 0, z: 0 });
+  }
+
+  private attemptSpot(team: TeamId) {
+    return { kind: 'shootout' as const, team, x: attackDir(team) * (HALF_LENGTH - PITCH.line23), z: 0 };
+  }
+
+  /** Record a shootout attempt, then the next one or the final whistle. */
+  private endAttempt(scored: boolean, reason: string): void {
+    const so = this.shootout!;
+    const team = so.team;
+    so.taken[team]++;
+    if (scored) {
+      so.goals[team]++;
+      this.events.push({ type: 'goal', team });
+    } else {
+      this.events.push({ type: 'noGoal', team, reason, award: 'shootout', awardTeam: other(team) });
+    }
+    // Decided once one side can't catch up (then sudden death, pair by pair).
+    const rounds = Math.max(SHOOTOUT_ROUNDS, so.taken[0], so.taken[1]);
+    const left = [rounds - so.taken[0], rounds - so.taken[1]];
+    this.finishing = so.goals[0] > so.goals[1] + left[1] || so.goals[1] > so.goals[0] + left[0];
+    if (!this.finishing) so.team = other(team);
+    this.deadBall(scored ? 'goal' : 'noGoal', this.attemptSpot(so.team));
+  }
+
+  /** Line both teams up for a short corner, stroke or one-on-one. Returns the taker. */
+  private layOut(kind: RestartKind, team: TeamId, bx: number, bz: number): { taker: number; facing: number } {
+    const dir = attackDir(team);
+    const inwards = dir === 1 ? Math.PI : 0;
+    const outwards = dir === 1 ? 0 : Math.PI;
+    /** u = metres out from the backline being attacked. */
+    const put = (id: number, u: number, z: number, facing: number) => this.placePlayer(id, dir * (HALF_LENGTH - u), z, facing);
+    const outfield = (t: TeamId, order: number[]) =>
+      order.map((i) => t * this.perTeam + i).filter((id) => id < (t + 1) * this.perTeam && this.players[id].state.off <= 0);
+    const def = other(team);
+    const attackers = outfield(team, kind === 'shortCorner' ? [8, 9, 10, 6, 5, 7, 2, 3, 1, 4] : PENALTY_ORDER);
+    const defenders = outfield(def, [6, 5, 7, 2, 3, 1, 4, 9, 8, 10]);
+    put(def * this.perTeam, kind === 'stroke' ? 0.15 : 1.2, 0, inwards);
+    put(team * this.perTeam, 2 * HALF_LENGTH - 6, 0, outwards);
+
+    if (kind === 'shortCorner') {
+      const side = Math.sign(bz) || 1;
+      const spots: [number, number][] = [
+        [16.8, 0], [16.4, -side * 5], [16.4, side * 5], [14.8, -side * 10], [23, side * 2], [32, -8], [32, 8], [40, -4], [40, 6],
+      ];
+      attackers.slice(1).forEach((id, i) => {
+        const [u, z] = spots[Math.min(i, spots.length - 1)];
+        put(id, u, z, outwards);
+      });
+      // Four defenders behind the line in the goal; the rest beyond halfway.
+      const line = [side * 0.7, -side * 0.7, side * 2.6, -side * 2.6];
+      defenders.forEach((id, i) => {
+        if (i < 4) put(id, -0.5, line[i], inwards);
+        else put(id, HALF_LENGTH + 3 + (i % 2) * 3, (i - 6.5) * 8, inwards);
+      });
+      const stopper = attackers[1];
+      const tx = dir * (HALF_LENGTH - 15.6);
+      return { taker: attackers[0], facing: stopper === undefined ? inwards : Math.atan2(bz, tx - bx) };
+    }
+
+    const so = kind === 'shootout' && this.shootout;
+    const taker = attackers[so ? so.taken[team] % attackers.length : 0];
+    if (so) this.shootoutTaker = taker;
+    const u = kind === 'shootout' ? HALF_LENGTH + 2 : PITCH.line23 + 3;
+    attackers.filter((id) => id !== taker).forEach((id, i) => put(id, u, -18 + i * 1.6, outwards));
+    defenders.forEach((id, i) => put(id, u, 18 - i * 1.6, inwards));
+    return { taker, facing: outwards };
   }
 
   /** Put a player somewhere (set pieces, tests). */
@@ -1060,6 +1425,8 @@ export class Sim {
       clock: this.clock,
       quarterSeconds: this.quarterSeconds,
       setPiece: this.setPiece ? { ...this.setPiece } : null,
+      corner: this.corner !== null,
+      shootout: this.shootout ? { ...this.shootout, goals: [...this.shootout.goals], taken: [...this.shootout.taken] } : null,
     };
   }
 

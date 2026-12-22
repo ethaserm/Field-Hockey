@@ -23,6 +23,8 @@ const snap = (tick: number, x = 1.234): SimSnapshot => ({
   clock: 97.5,
   quarterSeconds: 180,
   setPiece: { kind: 'longCorner', team: 1, x: -22.9, z: 27.25, taker: 14 },
+  corner: true,
+  shootout: { team: 1, goals: [2, 1], taken: [3, 2], time: 6.5 },
   ball: { x: 1.5, y: 0.0365, z: -3.25, vx: 12.3, vy: 0, vz: -4.5 },
   players: Array.from({ length: 22 }, (_, i) => ({
     id: i,
@@ -37,6 +39,8 @@ const snap = (tick: number, x = 1.234): SimSnapshot => ({
     ballSide: (i % 2 ? 1 : -1) as 1 | -1,
     sinceStrike: 2.5,
     stamina: 0.75,
+    card: i === 5 ? 1 : 0,
+    off: i === 5 ? 24 : 0,
   })),
 });
 
@@ -50,6 +54,9 @@ describe('net codec', () => {
     expect(d.phase).toBe('setPiece');
     expect(d.setPiece).toEqual(s.setPiece);
     expect(d.score).toEqual([2, 1]);
+    expect(d.shootout).toEqual(s.shootout);
+    expect(d.corner).toBe(true);
+    expect([d.players[5].card, d.players[5].off]).toEqual([1, 24]);
     expect(d.ball.x).toBeCloseTo(1.5, 3);
     expect(d.players[3].chargeKind).toBe('shoot');
     expect(d.players[3].ballSide).toBe(1);
@@ -77,7 +84,10 @@ describe('net codec', () => {
     const events = [
       { type: 'strike', player: 4, kind: 'shot', speed: 31.27, target: -1 },
       { type: 'noGoal', team: 1, reason: 'Not touched in the circle', award: 'sixteen', awardTeam: 0 },
-      { type: 'fullTime', score: [3, 2] },
+      { type: 'fullTime', score: [3, 2], shootout: null },
+      { type: 'fullTime', score: [2, 2], shootout: [4, 3] },
+      { type: 'foul', player: 4, reason: 'Foot', award: 'shortCorner', awardTeam: 1 },
+      { type: 'card', player: 4, card: 2 },
       { type: 'restart' },
       { type: 'tackle', player: 12, won: true },
       { type: 'bounce', surface: 'post', speed: 9 },

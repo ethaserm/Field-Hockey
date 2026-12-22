@@ -166,6 +166,10 @@ html, body {
   letter-spacing: 0.02em;
   text-shadow: 0 4px 0 rgba(0, 0, 0, 0.35), 0 0 30px rgba(0, 0, 0, 0.4);
 }
+/* Set-piece hints sit at the top so the ball stays visible. */
+#banner.slim { top: 21%; width: 60vw; }
+#banner.slim b { font-size: clamp(22px, 4.5vw, 44px); }
+#banner.slim small { font-size: 13px; }
 #banner small { display: block; font-size: 16px; font-weight: 700; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); }
 
 /* Tuning panel */
@@ -354,3 +358,8 @@ body.lefty #buttons .label { display: inline-block; transform: scaleX(-1); }
 #ft-wait { opacity: 0.85; }
 /* Guests can't restart the host's match or change the AI. */
 body.net-guest #tune-restart, body.net-guest #tuning .match [data-d], body.net-guest #tuning .match > span:first-child { display: none; }
+
+/* Umpire's card */
+#card { position: absolute; top: calc(52px + var(--safe-t)); left: calc(10px + var(--safe-l)); display: flex; align-items: center; gap: 9px; padding: 8px 14px 8px 10px; border-radius: 8px; background: rgba(14, 36, 64, 0.9); font-weight: 800; font-size: 13px; }
+#card::before { content: ''; width: 14px; height: 20px; border-radius: 2px; background: var(--card); transform: rotate(-8deg); }
+#card[hidden] { display: none; }

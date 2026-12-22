@@ -134,7 +134,7 @@ export class HostSession {
         if (r > h.rq) {
           h.rq = r;
           const want = Math.round(num(st.rq[1], -1));
-          if (h.sw.canTake(want)) h.sw.controlled = want;
+          if (h.sw.canTake(want) && !s.shootout && !(s.players[want]?.off > 0)) h.sw.controlled = want;
         }
       }
     }

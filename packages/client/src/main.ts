@@ -14,9 +14,9 @@ import {
   type RestartKind,
   type TeamId,
 } from '@dragflick/shared';
-import { Sim, TeamAI, type Difficulty } from '@dragflick/sim';
+import { Sim, TeamAI, inCircle, type Difficulty } from '@dragflick/sim';
 import { buildPitch } from './pitch';
-import { AimArrow, BallView, PlayerView, Selector, TargetRing, TEAM_COLORS } from './actors';
+import { AimArrow, BallView, PlayerView, Selector, TargetRing, TEAM_COLORS, Umpires } from './actors';
 import { Input } from './input';
 import { Sfx } from './audio';
 import { initTuningPanel, loadTuning } from './tuning-panel';
@@ -33,7 +33,19 @@ const RESTART_NAME: Record<RestartKind, string> = {
   freeHit: 'FREE HIT',
   sixteen: '16-YARD HIT',
   longCorner: 'LONG CORNER',
+  shortCorner: 'SHORT CORNER',
+  stroke: 'PENALTY STROKE',
+  shootout: 'SHOOTOUT',
 };
+
+/** What to do at the big set pieces: [attacking, defending]. */
+const HINTS: Partial<Record<RestartKind, [string, string]>> = {
+  shortCorner: ['PASS to push it out, then SHOOT, or hold LIFT to drag flick', 'Run out as soon as the ball is played'],
+  stroke: ['Hold SHOOT for power and height, joystick picks the side', 'You are the keeper: dive up or down as they flick'],
+  shootout: ['8 seconds: beat the keeper', 'You are the keeper: rush out and TACKLE'],
+};
+const CARDS = ['', 'GREEN CARD', 'YELLOW CARD', 'RED CARD'];
+const CARD_COLORS = ['', '#3ecf6b', '#ffd23e', '#ff4438'];
 
 async function start(): Promise<void> {
   loadTuning();
@@ -79,7 +91,7 @@ async function start(): Promise<void> {
   let quarterSeconds = Number(localStorage.getItem(QUARTER_KEY)) || 180;
   let difficulty = (localStorage.getItem(DIFFICULTY_KEY) as Difficulty | null) ?? 'normal';
   if (!['easy', 'normal', 'hard'].includes(difficulty)) difficulty = 'normal';
-  const sim = await Sim.create({ quarterSeconds, seed: (Date.now() >>> 0) % 100000 });
+  const sim = await Sim.create({ quarterSeconds, shootouts: true, seed: (Date.now() >>> 0) % 100000 });
   // The AI runs the away team, and your teammates when you're not controlling them.
   const ai = [new TeamAI(0, difficulty, 11), new TeamAI(1, difficulty, 29)];
   const input = new Input();
@@ -115,6 +127,8 @@ async function start(): Promise<void> {
     scene.add(m.root);
     return m;
   });
+  const umpires = new Umpires();
+  scene.add(umpires.root);
   const ballView = new BallView();
   const aimArrow = new AimArrow();
   const targetRing = new TargetRing();
@@ -192,7 +206,8 @@ async function start(): Promise<void> {
   const bannerTitle = banner.querySelector('b')!;
   const bannerSub = banner.querySelector('small')!;
   let bannerTimer = 0;
-  const showBanner = (title: string, sub: string, color: string, seconds: number) => {
+  const showBanner = (title: string, sub: string, color: string, seconds: number, slim = false) => {
+    banner.classList.toggle('slim', slim);
     bannerTitle.textContent = title;
     bannerTitle.style.color = color;
     bannerSub.textContent = sub;
@@ -202,6 +217,7 @@ async function start(): Promise<void> {
   const scoreEl = document.getElementById('score')!;
   const clockEl = document.getElementById('clock')!;
   const clockText = (s: SimSnapshot) => {
+    if (s.shootout && s.phase !== 'fullTime') return `SHOOTOUT ${s.shootout.goals[0]}–${s.shootout.goals[1]} · ${s.shootout.time.toFixed(1)}`;
     if (s.phase === 'fullTime') return 'FT';
     if (s.phase === 'break' && s.clock <= 0) return s.quarter === 2 ? 'HT' : `END Q${s.quarter}`;
     // Shown as a real 15-minute hockey quarter, whatever the chosen length.
@@ -251,11 +267,12 @@ async function start(): Promise<void> {
     hostSession?.startMatch();
   };
   document.getElementById('tune-restart')!.addEventListener('click', restartMatch);
-  const showFullTime = (score: [number, number]) => {
+  const showFullTime = (score: [number, number], so: [number, number] | null) => {
     document.getElementById('ft-score')!.textContent = `${score[0]} – ${score[1]}`;
-    const mine = score[myTeam];
-    const theirs = score[1 - myTeam];
+    const mine = (so ?? score)[myTeam];
+    const theirs = (so ?? score)[1 - myTeam];
     document.getElementById('ft-verdict')!.textContent = mine > theirs ? 'You win!' : mine < theirs ? 'You lose' : 'A draw';
+    if (so) document.getElementById('ft-verdict')!.textContent += ` (${so[0]} – ${so[1]} in the shootout)`;
     const isGuest = role === 'guest';
     ftAgain.hidden = isGuest;
     ftWait.hidden = !isGuest;
@@ -363,6 +380,8 @@ async function start(): Promise<void> {
   // ------------------------------------------------------------------ events
 
   let hitStop = 0;
+  const cardEl = document.getElementById('card')!;
+  let cardTimer = 0;
   /** Sounds, shakes and banners. (Who you control is handled by the Switcher.) */
   const handleEvent = (e: SimEvent) => {
     switch (e.type) {
@@ -422,6 +441,25 @@ async function start(): Promise<void> {
         showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3);
         sfx.whistle();
         break;
+      case 'foul':
+        showBanner(RESTART_NAME[e.award], `${e.reason} · ${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.8);
+        sfx.whistle(e.award === 'stroke' || e.award === 'shortCorner');
+        if (e.award !== 'freeHit') sfx.roar(0.4);
+        break;
+      case 'advantage':
+        showBanner('ADVANTAGE', 'Play on', hex(TEAM_COLORS[e.team].shirt), 0.9);
+        break;
+      case 'card':
+        cardEl.textContent = `${CARDS[e.card]} · ${TEAM_NAME[curr.players[e.player]?.team ?? 0]} ${(e.player % 11) + 1}`;
+        cardEl.style.setProperty('--card', CARD_COLORS[e.card] ?? '');
+        cardEl.hidden = false;
+        cardTimer = 4;
+        break;
+      case 'setPiece': {
+        const hint = HINTS[e.kind];
+        if (hint) showBanner(RESTART_NAME[e.kind], hint[e.team === myTeam ? 0 : 1], hex(TEAM_COLORS[e.team].shirt), 3.2, true);
+        break;
+      }
       case 'quarterEnd': {
         const title = e.quarter === 4 ? 'FULL TIME' : e.quarter === 2 ? 'HALF-TIME' : `END OF Q${e.quarter}`;
         showBanner(title, `${curr.score[0]} – ${curr.score[1]}`, '#ffffff', 3);
@@ -430,7 +468,7 @@ async function start(): Promise<void> {
       }
       case 'fullTime':
         sfx.roar(0.7);
-        setTimeout(() => showFullTime(e.score), 2200);
+        setTimeout(() => showFullTime(e.score, e.shootout), 2200);
         break;
     }
   };
@@ -577,6 +615,7 @@ async function start(): Promise<void> {
     return r.t;
   };
 
+  let zoom = 1;
   let pillTime = 0;
   const frame = (now: number) => {
     const frameDt = Math.min(0.1, (now - last) / 1000);
@@ -610,6 +649,7 @@ async function start(): Promise<void> {
     const bx = lerp(prev.ball.x, curr.ball.x, alpha);
     const by = lerp(prev.ball.y, curr.ball.y, alpha);
     const bz = lerp(prev.ball.z, curr.ball.z, alpha);
+    umpires.update(bx, bz, frameDt);
     ballView.update(bx, by, bz, curr.ball.vx, curr.ball.vz, frameDt);
 
     // Aim arrow and pass target while a strike is charging.
@@ -619,7 +659,8 @@ async function start(): Promise<void> {
       let dx = m > 0.2 ? lastCmd.moveX / m : Math.cos(raw.facing);
       let dz = m > 0.2 ? lastCmd.moveZ / m : -Math.sin(raw.facing);
       let length = 2 + raw.charge * 7;
-      if (raw.chargeKind === 'shoot') {
+      const flicking = raw.chargeKind === 'lift' && raw.charge >= 0.25 && inCircle(raw.team, bx, bz);
+      if (raw.chargeKind === 'shoot' || flicking) {
         // Shots go at the goal: point the arrow there.
         const gx = attackDir(raw.team) * HALF_LENGTH;
         const gz = Math.abs(lastCmd.moveZ) > 0.25 ? Math.max(-1, Math.min(1, lastCmd.moveZ * 1.3)) * 1.55 : -Math.sign(bz || 1) * 1.1;
@@ -647,20 +688,34 @@ async function start(): Promise<void> {
 
     // Camera follows a blend of ball and controlled player, clamped to the pitch.
     // Guests on the away team watch from the far side, so they attack to the right too.
-    const fx = Math.max(-HALF_LENGTH + 8, Math.min(HALF_LENGTH - 8, lerp(bx, me.x, 0.35)));
-    const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lerp(bz, me.z, 0.35)));
+    let lookX = lerp(bx, me.x, 0.35);
+    let lookZ = lerp(bz, me.z, 0.35);
+    // Keep the goal in frame for corners, strokes and one-on-ones.
+    const fixed = curr.setPiece?.kind === 'shortCorner' || curr.setPiece?.kind === 'stroke';
+    const oneOnOne = curr.shootout !== null && curr.phase !== 'fullTime';
+    if (fixed || oneOnOne || curr.corner) {
+      const goalX = Math.sign(bx || 1) * HALF_LENGTH;
+      lookX = lerp(goalX, bx, 0.4) - (curr.corner ? Math.sign(goalX) * 4 : 0);
+      lookZ = bz * (curr.corner ? 0.25 : 0.5);
+    }
+    const fx = Math.max(-HALF_LENGTH + 5, Math.min(HALF_LENGTH - 5, lookX));
+    const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lookZ));
     const k = 1 - Math.exp(-frameDt * 4);
     camTarget.x += (fx - camTarget.x) * k;
     camTarget.z += (fz - camTarget.z) * k;
     shake = Math.max(0, shake - frameDt * 1.2);
     const sx = (Math.random() - 0.5) * shake;
     const sy = (Math.random() - 0.5) * shake;
-    camera.position.set(camTarget.x + sx, 13 + sy, camTarget.z + 21 * flip);
+    // Closer for strokes and corners.
+    const wantZoom = curr.setPiece?.kind === 'stroke' ? 0.75 : curr.corner ? 0.9 : 1;
+    zoom += (wantZoom - zoom) * (1 - Math.exp(-frameDt * 2.5));
+    camera.position.set(camTarget.x + sx, 13 * zoom + sy, camTarget.z + 21 * zoom * flip);
     camera.lookAt(camTarget.x + sx * 0.5, 0, camTarget.z - 1.5 * flip);
 
     sun.position.set(camTarget.x + 18, 40, camTarget.z + 14);
     sun.target.position.set(camTarget.x, 0, camTarget.z);
 
+    if (cardTimer > 0 && (cardTimer -= frameDt) <= 0) cardEl.hidden = true;
     if (bannerTimer > 0) {
       bannerTimer -= frameDt;
       if (bannerTimer <= 0) banner.classList.remove('show');
@@ -668,7 +723,7 @@ async function start(): Promise<void> {
     scoreEl.textContent = `${curr.score[0]} – ${curr.score[1]}`;
     clockEl.textContent = clockText(curr);
     // 5 m ring around the ball at set pieces.
-    fiveRing.visible = curr.phase === 'setPiece';
+    fiveRing.visible = curr.phase === 'setPiece' && !HINTS[curr.setPiece?.kind ?? 'freeHit'];
     if (fiveRing.visible) fiveRing.position.set(curr.ball.x, 0.02, curr.ball.z);
 
     renderer.render(scene, camera);

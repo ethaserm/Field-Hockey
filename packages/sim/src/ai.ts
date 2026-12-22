@@ -101,8 +101,8 @@ export class TeamAI {
     const lv = LEVELS[this.difficulty];
     const ball = sim.ballState();
     const dir = attackDir(this.team);
-    const mine = sim.players.filter((p) => p.state.team === this.team);
-    const theirs = sim.players.filter((p) => p.state.team !== this.team);
+    const mine = sim.players.filter((p) => p.state.team === this.team && p.state.off <= 0);
+    const theirs = sim.players.filter((p) => p.state.team !== this.team && p.state.off <= 0);
     const carrier = sim.possessor >= 0 ? sim.players[sim.possessor] : null;
     const weHaveIt = carrier !== null && carrier.state.team === this.team;
     const theyHaveIt = carrier !== null && !weHaveIt;
@@ -177,7 +177,7 @@ export class TeamAI {
       } else if (sp && !ourSetPiece) {
         cmd = this.moveTo(p, this.shapeSpot(p, ball.x, ball.z, 'defend'), false, lv.effort);
       } else if (id === chaser) {
-        cmd = theyHaveIt ? this.press(sim, p, m, lv, carrier!) : id === sim.passTarget ? this.receive(p, ball) : this.chase(p, ball);
+        cmd = theyHaveIt ? this.press(sim, p, m, lv, carrier!) : id === sim.passTarget ? (sim.corner && !sim.corner.out ? this.stopCorner(p, ball) : this.receive(p, ball)) : this.chase(p, ball);
       } else if (theyHaveIt) {
         const mark = marks.get(id);
         const spot = this.shapeSpot(p, ball.x, ball.z, 'defend');
@@ -254,6 +254,14 @@ export class TeamAI {
     return this.moveTo(p, target, d > 3, 1, 0.1);
   }
 
+  /** Stopper at a short corner: wait outside the circle, only shuffling across to the ball's line. */
+  private stopCorner(p: Player, ball: { x: number; z: number; vx: number; vz: number }): PlayerCommand {
+    const dx = p.state.x - ball.x;
+    const t = Math.abs(ball.vx) > 1 ? clamp(dx / ball.vx, 0, 2) : 0;
+    const z = p.state.z + clamp(ball.z + ball.vz * t - p.state.z, -1.5, 1.5);
+    return this.moveTo(p, { x: p.state.x, z }, false, 0.6, 0.35);
+  }
+
   /** Meet a pass: step onto the ball's path rather than waiting for it. */
   private receive(p: Player, ball: { x: number; z: number; vx: number; vz: number }): PlayerCommand {
     const sp = Math.hypot(ball.vx, ball.vz);
@@ -276,13 +284,19 @@ export class TeamAI {
     const target = { x: ball.x + (ux / ul) * 0.9 + carrier.state.vx * 0.15, z: ball.z + (uz / ul) * 0.9 + carrier.state.vz * 0.15 };
     const d = Math.hypot(ball.x - p.state.x, ball.z - p.state.z);
     const cmd = this.moveTo(p, target, d > 4, lv.effort, 0.05);
-    if (sim.canTackle(p) && this.rng() < lv.tackleRate) {
+    // Coming from behind is a foul waiting to happen: mostly shadow until goal-side.
+    const cs = carrier.state;
+    const front = (p.state.x - cs.x) * Math.cos(cs.facing) - (p.state.z - cs.z) * Math.sin(cs.facing);
+    const rate = lv.tackleRate * (front < 0 ? 0.12 : 1);
+    if (sim.canTackle(p) && this.rng() < rate) {
       cmd.pass = true;
       m.released = true; // let go next tick
       return cmd;
     }
     return cmd;
   }
+
+  private strokeGuess = 0;
 
   private keeper(sim: Sim, p: Player, ball: { x: number; y: number; z: number; vx: number; vz: number }, lv: Level): PlayerCommand {
     const dir = attackDir(this.team);
@@ -293,6 +307,21 @@ export class TeamAI {
     const half = PITCH.goalWidth / 2;
 
     // Ball loose and close in our circle: come and claim it.
+    // Penalty stroke: too quick to read, so guess a side and go.
+    if (sim.stroke) {
+      if (sim.stroke.age < 0.02) this.strokeGuess = this.rng() < 0.12 ? 0 : this.rng() < 0.5 ? -1 : 1;
+      return this.moveTo(p, { x: p.state.x, z: this.strokeGuess * 1.5 }, true, 1, 0.05);
+    }
+    // One-on-one: rush out to close the angle, and go for the ball when it's close.
+    if (sim.shootout && sim.possessor >= 0) {
+      const cmd = this.moveTo(p, { x: gx + (vx / d) * Math.min(6.5, d * 0.45), z: (vz / d) * Math.min(6.5, d * 0.45) }, true, lv.effort, 0.1);
+      if (sim.canTackle(p) && this.rng() < lv.tackleRate) {
+        cmd.pass = true;
+        this.memory(p.state.id).released = true;
+      }
+      return cmd;
+    }
+
     const loose = sim.possessor < 0;
     const inOurCircle = inCircle(this.team === 0 ? 1 : 0, ball.x, ball.z);
     if (loose && inOurCircle && Math.hypot(ball.x - p.state.x, ball.z - p.state.z) < 6 && Math.hypot(ball.vx, ball.vz) < 10) {
@@ -338,6 +367,16 @@ export class TeamAI {
     // At a set piece, take a moment to look up first.
     const sp = sim.setPiece;
     if (sp && sp.taker === s.id && sim.setPieceAge < 0.7) return cmd;
+    if (sp?.kind === 'shootout') return cmd;
+    if (sp?.kind === 'shortCorner' || sp?.kind === 'stroke') {
+      if (sp.taker !== s.id || sim.setPieceAge < 1.6) return cmd;
+      if (sp.kind === 'stroke') {
+        const ticks = Math.round((0.3 + this.rng() * 0.5 + lv.aimNoise * this.rng()) * TUNING.chargeTime * 60);
+        return this.startHold(m, 'shoot', ticks, 0.6 * attackDir(this.team), this.rng() < 0.5 ? -0.8 : 0.8);
+      }
+      // Inject to the top of the circle (the way the taker is facing).
+      return this.startHold(m, 'pass', 2, Math.cos(s.facing), -Math.sin(s.facing));
+    }
 
     if (sim.tick < m.nextThink) {
       cmd.moveX = m.moveX;
@@ -354,8 +393,40 @@ export class TeamAI {
     let pressure = Infinity;
     for (const o of theirs) pressure = Math.min(pressure, Math.hypot(o.state.x - s.x, o.state.z - s.z));
 
+    // Short corner: slip it to a team-mate now and then, otherwise step in and drag-flick.
+    if (sim.corner?.team === this.team && !sp) {
+      if (!sim.corner.out) {
+        // Trapped short of the line: take it out first.
+        cmd.moveX = -dir * 0.6;
+        return cmd;
+      }
+      if (inCircle(this.team, ball.x, ball.z)) {
+        this.stats.shoot++;
+        const drag = this.rng() < 0.65;
+        const charge = drag ? 0.35 + this.rng() * 0.5 : 0.5 + this.rng() * 0.25;
+        return this.startHold(m, drag ? 'lift' : 'shoot', Math.round(charge * TUNING.chargeTime * 60), dir * 0.6, this.rng() < 0.5 ? -0.8 : 0.8);
+      }
+      const slip = mine.find((t) => {
+        const dz = Math.abs(t.state.z - ball.z);
+        return t !== p && dz > 3 && dz < 7 && Math.abs(t.state.x - ball.x) < 4;
+      });
+      if (slip && this.rng() < 0.25) {
+        const dx = slip.state.x - ball.x;
+        const dz = slip.state.z - ball.z;
+        const sd = Math.hypot(dx, dz) || 1;
+        return this.startHold(m, 'pass', 2, dx / sd, dz / sd);
+      }
+      m.moveX = dir;
+      m.moveZ = -ball.z * 0.03;
+      m.sprint = false;
+      m.nextThink = sim.tick + 2;
+      cmd.moveX = m.moveX;
+      cmd.moveZ = m.moveZ;
+      return cmd;
+    }
+
     // 1. Shoot: inside the circle and close enough.
-    if (inCircle(this.team, ball.x, ball.z) && toGoal < lv.shotRange && !sp) {
+    if (inCircle(this.team, ball.x, ball.z) && toGoal < (sim.shootout ? Math.max(14, lv.shotRange) : lv.shotRange) && !sp) {
       const keeper = theirs.find((o) => sim.isKeeper(o.state.id));
       const side = keeper ? (keeper.state.z > ball.z * 0.3 ? -1 : 1) : this.rng() < 0.5 ? -1 : 1;
       const ax = dir;
@@ -368,7 +439,7 @@ export class TeamAI {
     // 2. Pass: score every open teammate.
     let best: Player | null = null;
     let bestScore = -Infinity;
-    for (const t of mine) {
+    for (const t of sim.shootout ? [] : mine) {
       if (t === p) continue;
       const ts = t.state;
       const d = Math.hypot(ts.x - ball.x, ts.z - ball.z);

@@ -13,7 +13,7 @@ A polished 3D field hockey game for the browser (mobile first). See [PLAN.md](PL
 | Pass | PASS (tap = push, hold = hit) | Space / J | A |
 | Tackle (they have the ball) | TACKLE (same button) | Space / J | A |
 | Shoot | SHOOT (hold for power, release) | K | B |
-| Lift | LIFT (tap = chip, hold = aerial) | L | Y |
+| Lift | LIFT (tap = chip, hold = aerial; hold in the circle = drag flick) | L | Y |
 | Drag / switch player | DRAG with the ball, SWITCH without (hold the stick towards a teammate to pick them) | I / E / Q | X / LB |
 | Knock-on | Swipe on the button side | U | Right stick flick |
 | Switch in a direction | Swipe without the ball | Q + direction | Right stick flick |
@@ -23,6 +23,14 @@ A polished 3D field hockey game for the browser (mobile first). See [PLAN.md](PL
 Settings (⚙): opponent difficulty, restart match, assists (Assisted / Semi / Manual), button size and opacity, left-handed layout, vibration, and feel sliders. Sprinting uses stamina, shown as the ring around your player.
 
 On iPhone: Safari → Share → **Add to Home Screen** for fullscreen. Add `?touch` to the URL to see the touch buttons on a PC.
+
+## Fouls and set pieces
+
+- **Fouls:** missed tackles (much likelier from behind), the ball hitting feet, and raised balls at someone within 5 m. If the fouled team keeps the ball, the umpire plays advantage.
+- **Cards:** a bad tackle from behind can be a green (2 min), yellow (5 min) or red (rest of the match). Times scale with the quarter length.
+- **Short corner:** for a foul in the circle. Push it out, then hit it (below the backboard) or drag flick it. The ball must leave the circle first.
+- **Penalty stroke:** for a foul from behind close to goal, or a foot stopping a shot on the line. You play the keeper when defending one.
+- **Shootout:** settles a draw. Five one-on-ones each, 8 seconds a go, then sudden death.
 
 ## Online play
 
@@ -50,4 +58,5 @@ npm test           # sim tests
 npm run typecheck
 npm run build
 npm run headless -- 90 normal 1   # AI vs AI match in Node: quarter seconds, difficulty, seed
+npx tsx packages/server/src/rates.ts normal   # how often corners, strokes and shootouts go in
 ```

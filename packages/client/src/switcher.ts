@@ -15,7 +15,7 @@ export function nearestToBall(s: SimSnapshot, team: TeamId, exclude: readonly nu
   let best = -1;
   let bestD = Infinity;
   for (const p of s.players) {
-    if (p.team !== team || isKeeperId(p.id) || exclude.includes(p.id)) continue;
+    if (p.team !== team || p.off > 0 || isKeeperId(p.id) || exclude.includes(p.id)) continue;
     const d = Math.hypot(p.x - s.ball.x, p.z - s.ball.z);
     if (d < bestD) {
       bestD = d;
@@ -33,7 +33,7 @@ export function passTargetFor(s: SimSnapshot, from: number, aimX: number, aimZ: 
   let best = -1;
   let bestScore = Infinity;
   for (const o of s.players) {
-    if (o.id === from || o.team !== p.team) continue;
+    if (o.id === from || o.team !== p.team || o.off > 0) continue;
     const dx = o.x - p.x;
     const dz = o.z - p.z;
     const d = Math.hypot(dx, dz);
@@ -48,6 +48,9 @@ export function passTargetFor(s: SimSnapshot, from: number, aimX: number, aimZ: 
   }
   return best;
 }
+
+/** One attacker against the keeper: nobody to switch to. */
+const oneOnOne = (s: SimSnapshot) => s.shootout !== null || s.setPiece?.kind === 'stroke';
 
 export class Switcher {
   controlled: number;
@@ -73,13 +76,14 @@ export class Switcher {
 
   /** Teammate most in direction (dx, dz) from the controlled player, or -1. */
   toward(s: SimSnapshot, dx: number, dz: number): number {
+    if (oneOnOne(s)) return -1;
     const me = s.players[this.controlled];
     const others = this.others();
     const m = Math.hypot(dx, dz) || 1;
     let best = -1;
     let bestScore = Infinity;
     for (const p of s.players) {
-      if (p.team !== this.team || p.id === this.controlled || isKeeperId(p.id) || others.includes(p.id)) continue;
+      if (p.team !== this.team || p.id === this.controlled || p.off > 0 || isKeeperId(p.id) || others.includes(p.id)) continue;
       const ox = p.x - me.x;
       const oz = p.z - me.z;
       const d = Math.hypot(ox, oz) || 1;
@@ -96,6 +100,7 @@ export class Switcher {
 
   /** The teammate nearest the ball (not me, not another human's). */
   nearest(s: SimSnapshot): number {
+    if (oneOnOne(s)) return -1;
     return nearestToBall(s, this.team, [this.controlled, ...this.others()]);
   }
 
@@ -128,6 +133,7 @@ export class Switcher {
 
   /** Follow the play: passes, traps, tackles and set pieces move control. */
   onEvent(e: SimEvent, s: SimSnapshot): void {
+    if (s.shootout && e.type !== 'setPiece') return;
     switch (e.type) {
       case 'strike':
         if (e.target >= 0 && e.player === this.controlled && s.players[e.target]?.team === this.team) this.take(e.target, true);
@@ -140,13 +146,29 @@ export class Switcher {
         } else this.autoSwitch(s);
         break;
       case 'setPiece':
-        if (e.team === this.team && this.primary()) this.take(e.taker, true);
+        if (e.team === this.team) {
+          if (this.primary()) this.take(e.taker, true);
+        } else if ((e.kind === 'stroke' || e.kind === 'shootout') && this.primary()) {
+          // Strokes and one-on-ones: you're the keeper.
+          this.controlled = this.team * PER_TEAM;
+          break;
+        }
+        this.leaveKeeper(s);
         break;
     }
   }
 
+  /** Back to an outfield player after a stroke, or when yours is sent off. */
+  private leaveKeeper(s: SimSnapshot): void {
+    const p = s.players[this.controlled];
+    if (!isKeeperId(this.controlled) && !(p && p.off > 0)) return;
+    const next = nearestToBall(s, this.team, this.others());
+    if (next >= 0) this.controlled = next;
+  }
+
   /** Apply the stick lock to a command (call once per tick). */
   filter(cmd: PlayerCommand, s: SimSnapshot): PlayerCommand {
+    if (s.players[this.controlled]?.off > 0) this.leaveKeeper(s);
     if (!this.moveLock) return cmd;
     if (Math.hypot(cmd.moveX, cmd.moveZ) < 0.3 || s.possessor === this.controlled) {
       this.moveLock = false;

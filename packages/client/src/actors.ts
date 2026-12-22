@@ -1,7 +1,7 @@
 // Placeholder player and ball visuals (replaced by real models in Phase 7).
 
 import * as THREE from 'three';
-import { BALL, PLAYER, type PlayerState, type TeamId } from '@dragflick/shared';
+import { BALL, HALF_LENGTH, HALF_WIDTH, PLAYER, type PlayerState, type TeamId } from '@dragflick/shared';
 
 export const TEAM_COLORS: Record<TeamId, { shirt: number; shorts: number; gk: number }> = {
   0: { shirt: 0xe8463c, shorts: 0x0e2440, gk: 0x34d17a },
@@ -14,8 +14,8 @@ export class PlayerView {
   readonly root = new THREE.Group();
   private readonly body = new THREE.Group();
 
-  constructor(state: PlayerState, isKeeper: boolean) {
-    const colors = TEAM_COLORS[state.team];
+  constructor(state: PlayerState, isKeeper: boolean, kit?: { shirt: number; shorts: number }) {
+    const colors = kit ? { ...kit, gk: kit.shirt } : TEAM_COLORS[state.team];
     const shirtMat = new THREE.MeshStandardMaterial({ color: isKeeper ? colors.gk : colors.shirt, roughness: 0.7 });
     const shortsMat = new THREE.MeshStandardMaterial({ color: colors.shorts, roughness: 0.8 });
     const skinMat = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.8 });
@@ -39,6 +39,7 @@ export class PlayerView {
     this.hook.castShadow = true;
     this.body.add(this.shaft, this.hook);
 
+    if (kit) this.shaft.visible = this.hook.visible = false; // umpires don't carry a stick
     this.root.add(this.body);
   }
 
@@ -83,6 +84,38 @@ export class PlayerView {
     this.shaft.quaternion.setFromUnitVectors(PlayerView.UP, dir);
     this.shaft.scale.set(1, len, 1);
     this.hook.position.copy(this.head);
+  }
+}
+
+/** Two umpires, one per half, jogging along with play on opposite sides of the pitch. */
+export class Umpires {
+  readonly root = new THREE.Group();
+  private readonly list = [1, -1].map((side) => {
+    const state: PlayerState = {
+      id: -1, team: 0, x: side * 12, z: -side * (HALF_WIDTH - 5), vx: 0, vz: 0, facing: 0,
+      charge: 0, chargeKind: null, ballSide: 1, sinceStrike: 99, stamina: 1, card: 0, off: 0,
+    };
+    const view = new PlayerView(state, false, { shirt: 0x35c9e8, shorts: 0x101820 });
+    this.root.add(view.root);
+    return { side, state, view };
+  });
+
+  update(bx: number, bz: number, dt: number): void {
+    for (const u of this.list) {
+      const s = u.state;
+      const tx = u.side * Math.max(4, Math.min(HALF_LENGTH - 4, bx * u.side + 5));
+      const tz = -u.side * (HALF_WIDTH - (bx * u.side > HALF_LENGTH - 16 ? 9 : 4));
+      const dx = tx - s.x;
+      const dz = tz - s.z;
+      const d = Math.hypot(dx, dz);
+      const v = Math.min(6, d * 1.2);
+      s.vx = d > 0.3 ? (dx / d) * v : 0;
+      s.vz = d > 0.3 ? (dz / d) * v : 0;
+      s.x += s.vx * dt;
+      s.z += s.vz * dt;
+      s.facing = Math.atan2(-(bz - s.z), bx - s.x); // always watching the ball
+      u.view.update(s, dt);
+    }
   }
 }
 

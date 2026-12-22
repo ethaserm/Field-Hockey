@@ -355,3 +355,141 @@ describe('Determinism', () => {
     expect(script(a)).toEqual(script(b));
   });
 });
+
+describe('Fouls, corners, strokes and shootouts', () => {
+  const D = { ...DEFAULT_TUNING };
+  const withTuning = async (t: Partial<typeof D>, fn: () => Promise<void>) => {
+    Object.assign(TUNING, t);
+    try {
+      await fn();
+    } finally {
+      Object.assign(TUNING, D);
+    }
+  };
+  /** Home carrier at (x, z) facing +x; away player 14 lunges in from behind. */
+  const hackFromBehind = async (x: number, z: number) => {
+    const sim = await setUp(x, z);
+    run(sim, 60);
+    const b = sim.snapshot().ball;
+    sim.placePlayer(14, b.x - 1.7, b.z - 0.5, 0);
+    const events = [...run(sim, 1, { pass: true }, 14), ...run(sim, 1)];
+    return { sim, events };
+  };
+
+  it('a foul from behind in midfield with a card is a free hit and a suspension', () =>
+    withTuning({ tackleChance: -5, foulBehind: 1.1, cardChance: 1.1 }, async () => {
+      let done = false;
+      for (let i = 0; i < 5 && !done; i++) {
+        const { sim, events } = await hackFromBehind(-20, 5 + i);
+        if (!events.some((e) => e.type === 'foul')) continue; // a tackle always has a small chance
+        done = true;
+        expect(events.find((e) => e.type === 'foul')).toMatchObject({ player: 14, award: 'freeHit', awardTeam: 0 });
+        expect(events.find((e) => e.type === 'card')).toMatchObject({ player: 14, card: 1 });
+        run(sim, TICK_RATE * 2.2);
+        expect(sim.setPiece).toMatchObject({ kind: 'freeHit', team: 0 });
+        expect(sim.players[14].state.off).toBeCloseTo(24, 0); // 2 of 15 minutes, scaled to 180 s
+        expect(sim.players[14].state.z).toBeGreaterThan(HALF_WIDTH);
+        press(sim, 'pass', 2, { moveX: -1 }, sim.setPiece!.taker);
+        sim.players[14].state.off = 0.05;
+        run(sim, 10);
+        expect(sim.players[14].state.off).toBe(0);
+      }
+      expect(done).toBe(true);
+    }));
+
+  it('without a card, play goes on while the fouled team keeps the ball', () =>
+    withTuning({ tackleChance: -5, foulBehind: 1.1, cardChance: 0 }, async () => {
+      const { sim, events } = await hackFromBehind(-20, 5);
+      expect(events.some((e) => e.type === 'advantage')).toBe(true);
+      const after = run(sim, TICK_RATE * 2);
+      expect(after.some((e) => e.type === 'foul')).toBe(false);
+      expect(sim.phase).toBe('play');
+    }));
+
+  it('a foul in the circle is a short corner; from behind near goal, a stroke', () =>
+    withTuning({ tackleChance: -5, foulBehind: 1.1, cardChance: 0 }, async () => {
+      const far = await hackFromBehind(HALF_LENGTH - 13, 0);
+      expect(far.events.find((e) => e.type === 'foul')).toMatchObject({ award: 'shortCorner', awardTeam: 0 });
+      const near = await hackFromBehind(HALF_LENGTH - 8, 0);
+      expect(near.events.find((e) => e.type === 'foul')).toMatchObject({ award: 'stroke', awardTeam: 0 });
+    }));
+
+  it('short corner: everyone waits, and the push reaches the stopper outside the circle', async () => {
+    const sim = await Sim.create();
+    sim.startRestart('shortCorner', 0);
+    const defenders = sim.players.filter((p) => p.state.team === 1 && p.state.x > HALF_LENGTH);
+    expect(defenders).toHaveLength(4);
+    const id = defenders[0].state.id;
+    const x0 = defenders[0].state.x;
+    run(sim, 30, { moveX: -1, sprint: true }, id);
+    expect(defenders[0].state.x).toBeCloseTo(x0); // no breaking early
+    const taker = sim.setPiece!.taker;
+    const events = press(sim, 'pass', 3, {}, taker);
+    const target = events.find((e) => e.type === 'strike');
+    expect(target && target.type === 'strike' && target.target).toBe(TAKER);
+    run(sim, TICK_RATE * 2);
+    expect(sim.possessor).toBe(TAKER);
+    expect(sim.corner?.out).toBe(true);
+    expect(inCircle(0, sim.snapshot().ball.x, sim.snapshot().ball.z)).toBe(false);
+  });
+
+  it('a corner goal does not count if the ball never left the circle', async () => {
+    const sim = await setUp(HALF_LENGTH - 9, 0);
+    sim.placePlayer(11, 0, 20);
+    sim.corner = { team: 0, out: false, shots: 0, age: 0 };
+    const events = [...press(sim, 'shoot', 25), ...run(sim, TICK_RATE)];
+    expect(events.some((e) => e.type === 'goal')).toBe(false);
+    expect(events.find((e) => e.type === 'noGoal')).toMatchObject({ reason: 'The ball must leave the circle first' });
+  });
+
+  it('a drag flick rises to the chosen height and stays under the bar', async () => {
+    const sim = await setUp(HALF_LENGTH - 12, 0);
+    sim.placePlayer(11, 0, 20);
+    const events = press(sim, 'lift', 30, { moveX: 0.5, moveZ: 0.8 });
+    expect(events.find((e) => e.type === 'strike')).toMatchObject({ kind: 'flick' });
+    let y = 0;
+    for (let i = 0; i < 90 && sim.phase === 'play'; i++) {
+      run(sim, 1);
+      if ((sim.phase as string) === 'goal') break;
+      y = sim.snapshot().ball.y;
+    }
+    expect(sim.phase).toBe('goal');
+    expect(y).toBeGreaterThan(0.7);
+    expect(y).toBeLessThan(PITCH.goalHeight);
+  });
+
+  it('penalty stroke: only the taker and keeper are involved, and a miss is a 16-yard hit', async () => {
+    const sim = await Sim.create();
+    sim.startRestart('stroke', 0);
+    sim.placePlayer(11, HALF_LENGTH - 0.2, 0, Math.PI);
+    press(sim, 'shoot', 20, { moveZ: 1 }, sim.setPiece!.taker);
+    expect(sim.isFrozen(TAKER)).toBe(true);
+    expect(sim.isFrozen(11)).toBe(false);
+    run(sim, TICK_RATE);
+    expect(['goal', 'noGoal']).toContain(sim.phase);
+    if (sim.phase === 'noGoal') {
+      run(sim, TICK_RATE * 2.4);
+      expect(sim.setPiece).toMatchObject({ kind: 'sixteen', team: 1 });
+    }
+  });
+
+  it('a drawn match goes to a shootout that ends with a winner', async () => {
+    const sim = await Sim.create({ quarterSeconds: 1, shootouts: true, seed: 3 });
+    const ai = [new TeamAI(0, 'hard', 1), new TeamAI(1, 'hard', 2)];
+    const all: SimEvent[] = [];
+    for (let i = 0; i < TICK_RATE * 400 && sim.phase !== 'fullTime'; i++) {
+      const cmds = new Map<number, PlayerCommand>();
+      ai[0].update(sim, cmds);
+      ai[1].update(sim, cmds);
+      sim.step(cmds);
+      all.push(...sim.drainEvents());
+    }
+    expect(sim.phase).toBe('fullTime');
+    expect(sim.score).toEqual([0, 0]);
+    const end = all.find((e) => e.type === 'fullTime');
+    expect(end && end.type === 'fullTime' && end.shootout![0] !== end.shootout![1]).toBe(true);
+    sim.resetMatch();
+    expect(sim.shootout).toBeNull();
+    expect(sim.setPiece!.kind).toBe('pushBack');
+  });
+});

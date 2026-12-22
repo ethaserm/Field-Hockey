@@ -70,6 +70,23 @@ export const TUNING = {
   /** Seconds before you can tackle again after a miss. */
   tackleCooldown: 0.6,
 
+  // Fouls
+  /** Chance a missed tackle is a foul: front-on, from the side, from behind. */
+  foulFront: 0.1,
+  foulSide: 0.22,
+  foulBehind: 0.45,
+  /** Chance a foul from behind also earns a card. */
+  cardChance: 0.3,
+  /** Chance the umpire gives a ball that hits an outfielder's feet. */
+  footChance: 0.4,
+  /** Seconds the umpire waits to see if the fouled team gains an advantage. */
+  advantageTime: 1.6,
+
+  // Drag flick (hold LIFT in the circle, and penalty strokes)
+  flickMin: 17,
+  flickMax: 27,
+  flickSpread: 1.8,
+
   // Ball
   ballDamping: 0.35,
   /** Constant turf slow-down for a rolling ball (m/s per second). */
