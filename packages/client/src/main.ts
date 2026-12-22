@@ -23,7 +23,7 @@ import { AutoQuality, initDisplay } from './display';
 import { AimArrow, BallView, Selector, TargetRing } from './actors';
 import { PlayerView, TEAM_COLORS, Umpires } from './character';
 import { Input } from './input';
-import { Sfx } from './audio';
+import { Sfx, initSoundSettings } from './audio';
 import { initTuningPanel, loadTuning } from './tuning-panel';
 import { initControlSettings } from './settings';
 import { Switcher, passTargetFor } from './switcher';
@@ -153,6 +153,7 @@ async function start(): Promise<void> {
   const muteBtn = document.getElementById('btn-mute')!;
   const syncMute = () => muteBtn.classList.toggle('off', sfx.muted);
   syncMute();
+  initSoundSettings(sfx);
   muteBtn.addEventListener('click', () => {
     sfx.setMuted(!sfx.muted);
     syncMute();
@@ -177,8 +178,11 @@ async function start(): Promise<void> {
   let intro = noIntro ? -1 : 0; // seconds in, or -1 when it's not running
   const cineTag = document.getElementById('cine')!;
   const cinematic = () => intro >= 0 || replay.active;
+  let soundOn = false;
   const skipCinematic = () => {
     if (paused) return;
+    // The first tap only switches the sound on: browsers keep it off until then.
+    if (!soundOn) return void (soundOn = true);
     if (intro >= 0) intro = -1;
     if (replay.active && role === 'offline') replay.stop();
   };
@@ -426,12 +430,16 @@ async function start(): Promise<void> {
     else if (e.type === 'save') keeperSave(e.player, s.ball.x, s.ball.y, s.ball.z);
   };
   /** Sounds, shakes and banners. (Who you control is handled by the Switcher.) */
+  let sinceShot = 99;
+  const placeSound = (x: number, z: number) => sfx.place((x - rig.target.x) * flip, Math.hypot(x - camera.position.x, camera.position.y, z - camera.position.z));
   const handleEvent = (e: SimEvent) => {
     replay.note(e, curr.tick);
+    placeSound(curr.ball.x, curr.ball.z);
     if (!replay.active) animate(e, curr);
     switch (e.type) {
       case 'strike':
         sfx.strike(e.kind, e.speed);
+        if (e.kind === 'shot' || (e.kind === 'flick' && e.speed > 12)) sinceShot = 0;
         if (curr.players[e.player]) lastShooter[curr.players[e.player].team] = e.player;
         if (e.kind === 'shot' && e.speed > 26) {
           if (role !== 'guest') hitStop = 0.06;
@@ -442,16 +450,18 @@ async function start(): Promise<void> {
         sfx.trap();
         break;
       case 'tackle':
+        sfx.clash();
         if (e.won) {
-          sfx.trap();
           if (isMine(e.player)) input.buzz(25);
           rig.shake = Math.max(rig.shake, 0.08);
-        } else sfx.thud(4);
+        }
         break;
       case 'save':
         stadium.excite(-1, 0.75);
-        sfx.thud(e.speed);
-        sfx.roar(0.45);
+        sfx.pads(e.speed);
+        sfx.ooh();
+        sfx.applause(0.7, 0.9);
+        sinceShot = 99;
         rig.shake = Math.max(rig.shake, 0.2);
         break;
       case 'drag':
@@ -466,6 +476,7 @@ async function start(): Promise<void> {
           rig.shake = Math.max(rig.shake, Math.min(0.5, e.speed / 50));
         } else if (e.surface === 'post') {
           sfx.post(e.speed);
+          if (e.speed > 6) sfx.ooh(1.1);
           rig.shake = Math.max(rig.shake, 0.2);
         } else if (e.surface === 'board') sfx.board(e.speed);
         else if (e.surface === 'net') sfx.net();
@@ -479,21 +490,25 @@ async function start(): Promise<void> {
         scorer = lastShooter[e.team];
         sinceGoal = 0;
         umpires.signal('goal', curr.ball.x, -Math.sign(curr.ball.x));
-        sfx.whistle(true);
-        sfx.roar(e.team === myTeam ? 1 : 0.5);
+        sfx.whistle('long');
+        sfx.roar(e.team, e.team === myTeam ? 1 : 0.8);
+        sinceShot = 99;
         rig.shake = Math.max(rig.shake, 0.35);
         break;
       }
       case 'noGoal':
         showBanner('NO GOAL', e.reason, '#ffffff', 2);
         sfx.whistle();
-        sfx.groan();
+        sfx.aww();
         stadium.excite(-1, 0.5);
         break;
       case 'out':
         showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3, true);
         umpires.signal('direct', curr.ball.x, attackDir(e.awardTeam));
         sfx.whistle();
+        // A shot that went close.
+        if (sinceShot < 2.5 && Math.abs(curr.ball.x) > HALF_LENGTH - 2 && Math.abs(curr.ball.z) < 9) sfx.ooh(0.9);
+        sinceShot = 99;
         break;
       case 'foul':
         showBanner(RESTART_NAME[e.award], `${e.reason} · ${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.8, true);
@@ -504,8 +519,8 @@ async function start(): Promise<void> {
           const hurt = curr.players.find((p) => p.team !== o.team && Math.hypot(p.x - o.x, p.z - o.z) < 2.5);
           if (hurt) playerViews[hurt.id].play('stumble', hurt.id % 2 ? 1 : -1);
         }
-        sfx.whistle(e.award === 'stroke' || e.award === 'shortCorner');
-        if (e.award !== 'freeHit') sfx.roar(0.4);
+        sfx.whistle(e.award === 'stroke' || e.award === 'shortCorner' ? 'long' : 'short');
+        if (e.award === 'stroke' || e.award === 'shortCorner') sfx.applause(0.8, 0.3);
         break;
       case 'advantage':
         showBanner('ADVANTAGE', 'Play on', hex(TEAM_COLORS[e.team].shirt), 0.9);
@@ -525,7 +540,8 @@ async function start(): Promise<void> {
       case 'quarterEnd': {
         const title = e.quarter === 4 ? 'FULL TIME' : e.quarter === 2 ? 'HALF-TIME' : `END OF Q${e.quarter}`;
         showBanner(title, `${curr.score[0]} – ${curr.score[1]}`, '#ffffff', 3);
-        sfx.whistle(true);
+        sfx.whistle(e.quarter === 4 ? 'end' : 'long');
+        sfx.applause(1, 0.6);
         break;
       }
       case 'fullTime': {
@@ -533,7 +549,8 @@ async function start(): Promise<void> {
         happyTeam = h === a ? null : h > a ? 0 : 1;
         if (happyTeam !== null) stadium.goal(happyTeam);
         scorer = -1;
-        sfx.roar(0.7);
+        if (happyTeam !== null) sfx.roar(happyTeam);
+        else sfx.applause();
         setTimeout(() => showFullTime(e.score, e.shootout), 2600);
         break;
       }
@@ -687,6 +704,8 @@ async function start(): Promise<void> {
 
   let pillTime = 0;
   let replayed = false;
+  let dribbled = 0;
+  let nextTap = 2;
   let wasStar = false;
   let wasShown = false;
   const frame = (now: number) => {
@@ -713,11 +732,17 @@ async function start(): Promise<void> {
     const shown = replay.active && !paused ? replay.advance(frameDt) : null;
     if (shown) {
       ({ a: from, b: to, t: alpha, dt } = shown);
+      sfx.slow = 0.62;
+      placeSound(to.ball.x, to.ball.z);
       for (const e of shown.events) {
         animate(e, to);
         if (e.type === 'strike') sfx.strike(e.kind, e.speed);
         else if (e.type === 'bounce' && e.surface === 'net') sfx.net();
+        else if (e.type === 'bounce' && e.surface === 'backboard') sfx.backboard(e.speed);
+        else if (e.type === 'bounce' && e.surface === 'post') sfx.post(e.speed);
+        else if (e.type === 'save') sfx.pads(e.speed);
       }
+      sfx.slow = 1;
     }
     if (intro >= 0 && !paused && (intro += frameDt) > INTRO_SECONDS) intro = -1;
     const cine = cinematic();
@@ -820,6 +845,28 @@ async function start(): Promise<void> {
       if (inCircle(t, bx, bz)) stadium.excite(t, 0.45);
     }
     stadium.update(frameDt, camera, shown || star ? (star && !shown ? star.x : bx) : rig.target.x, shown || star ? (star && !shown ? star.z : bz) : rig.target.z);
+    // ---- sound
+    if (!paused) sinceShot += frameDt;
+    const carrier = curr.phase === 'play' && curr.possessor >= 0 ? curr.players[curr.possessor] : null;
+    if (carrier && !shown && !paused && (dribbled += Math.hypot(carrier.vx, carrier.vz) * frameDt) > nextTap) {
+      dribbled = 0;
+      nextTap = 1.5 + Math.random() * 1.1;
+      placeSound(bx, bz);
+      sfx.dribble();
+    }
+    // How close the ball is to the goal under attack.
+    const toGoal = Math.hypot(HALF_LENGTH - Math.abs(curr.ball.x), curr.ball.z);
+    const danger = curr.phase === 'play' || curr.phase === 'setPiece' ? Math.max(0, Math.min(1, (30 - toGoal) / 20)) : 0;
+    const special = curr.setPiece?.kind === 'shortCorner' || curr.setPiece?.kind === 'stroke' || curr.shootout !== null;
+    const [sh, sa] = curr.score;
+    sfx.update(frameDt, {
+      danger: curr.phase === 'fullTime' ? 0 : special ? Math.max(danger, 0.75) : danger,
+      playing: curr.phase === 'play',
+      leader: sh === sa ? null : sh > sa ? 0 : 1,
+      paused,
+      music: paused ? 0.25 : intro >= 0 ? 0.7 : shown ? 0.45 : !ft.hidden ? 0.6 : 0,
+      flip,
+    });
     if (display.graphics === 'auto' && !paused && auto.sample(frameDt)) applyDisplay();
 
     if (cardTimer > 0 && (cardTimer -= frameDt) <= 0) cardEl.hidden = true;
@@ -872,6 +919,7 @@ async function start(): Promise<void> {
       return curr;
     },
     renderer,
+    sfx,
     get intro() {
       return intro;
     },

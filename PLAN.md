@@ -237,7 +237,7 @@ Each phase ends with a **playable build deployed to a URL you can open on your p
 | **6** | **Set pieces & fouls** ✅ | Short corners, drag flicks, penalty strokes, shootouts, fouls, advantage, green/yellow/red cards, umpires. (Still to do: a choice of corner routines, a full cinematic camera) |
 | **7** | **Characters & animation** ✅ | Skinned player model built in code (one draw call each), kits with numbers, hair and skin variety, full keeper gear, foot/hand/stick IK, swings, dives, celebrations, umpire signals. (Still to do: skirt kits, more celebrations) |
 | **8** | **Stadium, lighting & camera** ✅ | Stadium with a reacting crowd, LED boards, floodlights, big screens, wet turf, day/dusk/night, three match cameras, opening sweep, goal close-ups and slow-motion replays, graphics tiers. (Still to do: end-to-end camera, bloom) |
-| **9** | **Audio** | The full sound set, crowd system, music |
+| **9** | **Audio** ✅ | Full sound set rendered by our own script, crowd that follows the play (tension, oohs, roars, chants), theme music, positional sound, volume sliders. (Still to do: commentary) |
 | **10** | **Online multiplayer v2** | **Co-op vs AI**, 2v2/3v3, quick match, friends/nicknames, optional accounts and stats |
 | **11** | **Presentation & modes** | Menus, teams and kits, intros, stats, Tournament mode, Training/skill games |
 | **12** | **Polish pass** | Performance tuning per device tier, juice, bugs, accessibility, onboarding tutorial |
