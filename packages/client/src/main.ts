@@ -16,7 +16,8 @@ import {
 } from '@dragflick/shared';
 import { Sim, TeamAI, inCircle, type Difficulty } from '@dragflick/sim';
 import { buildPitch } from './pitch';
-import { AimArrow, BallView, PlayerView, Selector, TargetRing, TEAM_COLORS, Umpires } from './actors';
+import { AimArrow, BallView, Selector, TargetRing } from './actors';
+import { PlayerView, TEAM_COLORS, Umpires } from './character';
 import { Input } from './input';
 import { Sfx } from './audio';
 import { initTuningPanel, loadTuning } from './tuning-panel';
@@ -382,11 +383,25 @@ async function start(): Promise<void> {
   let hitStop = 0;
   const cardEl = document.getElementById('card')!;
   let cardTimer = 0;
+  /** Who is celebrating (after a goal or a win), and the scorer the camera goes to. */
+  let happyTeam: TeamId | null = null;
+  let scorer = -1;
+  let lastShooter: [number, number] = [-1, -1];
+  let sinceGoal = 0;
+  /** A keeper goes for the ball: which way, and high or low. */
+  const keeperSave = (id: number, x: number, y: number, z: number) => {
+    const p = curr.players[id];
+    if (!p || playerViews[id].busy) return;
+    const right = (x - p.x) * Math.sin(p.facing) + (z - p.z) * Math.cos(p.facing);
+    playerViews[id].play('save', right < 0 ? -1 : 1, y > 0.55 || Math.abs(right) > 0.95);
+  };
   /** Sounds, shakes and banners. (Who you control is handled by the Switcher.) */
   const handleEvent = (e: SimEvent) => {
     switch (e.type) {
       case 'strike':
         sfx.strike(e.kind, e.speed);
+        playerViews[e.player]?.play(e.kind === 'shot' ? 'hit' : e.kind === 'lift' ? 'flick' : e.kind);
+        if (curr.players[e.player]) lastShooter[curr.players[e.player].team] = e.player;
         if (e.kind === 'shot' && e.speed > 26) {
           if (role !== 'guest') hitStop = 0.06;
           shake = Math.max(shake, 0.12);
@@ -394,8 +409,10 @@ async function start(): Promise<void> {
         break;
       case 'trap':
         sfx.trap();
+        playerViews[e.player]?.play('trap');
         break;
       case 'tackle':
+        playerViews[e.player]?.play('tackle');
         if (e.won) {
           sfx.trap();
           if (isMine(e.player)) input.buzz(25);
@@ -403,12 +420,14 @@ async function start(): Promise<void> {
         } else sfx.thud(4);
         break;
       case 'save':
+        keeperSave(e.player, curr.ball.x, curr.ball.y, curr.ball.z);
         sfx.thud(e.speed);
         sfx.roar(0.45);
         shake = Math.max(shake, 0.2);
         break;
       case 'drag':
         sfx.drag();
+        playerViews[e.player]?.play('drag');
         break;
       case 'knock':
         sfx.strike('push', 6);
@@ -426,7 +445,11 @@ async function start(): Promise<void> {
         break;
       case 'goal': {
         const c = TEAM_COLORS[e.team].shirt;
-        showBanner('GOAL!', `${TEAM_NAME[e.team]} score`, hex(c), 2.6);
+        showBanner('GOAL!', `${TEAM_NAME[e.team]} score`, hex(c), 1.7);
+        happyTeam = e.team;
+        scorer = lastShooter[e.team];
+        sinceGoal = 0;
+        umpires.signal('goal', curr.ball.x, -Math.sign(curr.ball.x));
         sfx.whistle(true);
         sfx.roar(e.team === myTeam ? 1 : 0.5);
         shake = Math.max(shake, 0.35);
@@ -439,10 +462,18 @@ async function start(): Promise<void> {
         break;
       case 'out':
         showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3);
+        umpires.signal('direct', curr.ball.x, attackDir(e.awardTeam));
         sfx.whistle();
         break;
       case 'foul':
         showBanner(RESTART_NAME[e.award], `${e.reason} · ${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.8);
+        umpires.signal(e.award === 'freeHit' ? 'direct' : 'corner', curr.ball.x, attackDir(e.awardTeam));
+        if (e.reason.includes('ackle')) {
+          // Whoever was hacked goes stumbling.
+          const o = curr.players[e.player];
+          const hurt = curr.players.find((p) => p.team !== o.team && Math.hypot(p.x - o.x, p.z - o.z) < 2.5);
+          if (hurt) playerViews[hurt.id].play('stumble', hurt.id % 2 ? 1 : -1);
+        }
         sfx.whistle(e.award === 'stroke' || e.award === 'shortCorner');
         if (e.award !== 'freeHit') sfx.roar(0.4);
         break;
@@ -450,6 +481,7 @@ async function start(): Promise<void> {
         showBanner('ADVANTAGE', 'Play on', hex(TEAM_COLORS[e.team].shirt), 0.9);
         break;
       case 'card':
+        umpires.signal('card', curr.ball.x, 1, e.card);
         cardEl.textContent = `${CARDS[e.card]} · ${TEAM_NAME[curr.players[e.player]?.team ?? 0]} ${(e.player % 11) + 1}`;
         cardEl.style.setProperty('--card', CARD_COLORS[e.card] ?? '');
         cardEl.hidden = false;
@@ -466,10 +498,14 @@ async function start(): Promise<void> {
         sfx.whistle(true);
         break;
       }
-      case 'fullTime':
+      case 'fullTime': {
+        const [h, a] = e.shootout ?? e.score;
+        happyTeam = h === a ? null : h > a ? 0 : 1;
+        scorer = -1;
         sfx.roar(0.7);
-        setTimeout(() => showFullTime(e.score, e.shootout), 2200);
+        setTimeout(() => showFullTime(e.score, e.shootout), 2600);
         break;
+      }
     }
   };
 
@@ -624,12 +660,28 @@ async function start(): Promise<void> {
     const alpha = guest ? stepGuest(guest, frameDt, now) : stepLocalMatch(frameDt, now);
     if (controlled < 0 || !curr.players[controlled]) controlled = myTeam === 0 ? 9 : 20;
 
+    const bx = lerp(prev.ball.x, curr.ball.x, alpha);
+    const by = lerp(prev.ball.y, curr.ball.y, alpha);
+    const bz = lerp(prev.ball.z, curr.ball.z, alpha);
+    if (curr.phase !== 'goal' && curr.phase !== 'fullTime') happyTeam = null;
+    sinceGoal += frameDt;
+    // Keepers go for shots just before they arrive (saved or not).
+    const bv = curr.ball;
+    if (curr.phase === 'play' && curr.possessor < 0 && Math.hypot(bv.vx, bv.vz) > 11) {
+      const k = curr.players[bv.vx > 0 ? 11 : 0]; // each keeper guards the goal behind them
+      const t = (k.x - bv.x) / bv.vx;
+      const z = bv.z + bv.vz * t;
+      if (t > 0 && t < 0.2 && Math.abs(z - k.z) < 2.6 && Math.abs(z) < 3) keeperSave(k.id, k.x, Math.max(0, bv.y + bv.vy * t - 4.9 * t * t), z);
+    }
+    const ballScene = { x: bx, y: by, z: bz };
     let me: PlayerState = curr.players[controlled];
     for (let i = 0; i < curr.players.length; i++) {
       const s = interpPlayer(prev.players[i], curr.players[i], alpha);
-      playerViews[i].update(s, frameDt);
+      const mood = happyTeam === null || s.off > 0 ? null : s.team === happyTeam ? 'celebrate' : 'dejected';
+      playerViews[i].update(s, frameDt, { ball: ballScene, hasBall: curr.possessor === i }, mood);
       if (i === controlled) me = s;
     }
+    selector.root.visible = curr.phase !== 'goal' && curr.phase !== 'fullTime';
     selector.update(me, frameDt);
     // Markers under the other people playing.
     const others: number[] = guest
@@ -637,7 +689,7 @@ async function start(): Promise<void> {
       : humans.filter((h) => h !== local).map((h) => h.sw.controlled);
     otherMarkers.forEach((m, i) => {
       const id = others[i];
-      m.root.visible = id !== undefined && id >= 0 && !!curr.players[id];
+      m.root.visible = id !== undefined && id >= 0 && !!curr.players[id] && selector.root.visible;
       if (m.root.visible) m.update(interpPlayer(prev.players[id], curr.players[id], alpha), frameDt);
     });
     const raw = curr.players[controlled];
@@ -646,10 +698,7 @@ async function start(): Promise<void> {
     const theyHaveIt = curr.possessor >= 0 && curr.players[curr.possessor].team !== myTeam;
     input.setPassLabel(theyHaveIt ? 'TACKLE' : 'PASS');
 
-    const bx = lerp(prev.ball.x, curr.ball.x, alpha);
-    const by = lerp(prev.ball.y, curr.ball.y, alpha);
-    const bz = lerp(prev.ball.z, curr.ball.z, alpha);
-    umpires.update(bx, bz, frameDt);
+    umpires.update(bx, by, bz, frameDt);
     ballView.update(bx, by, bz, curr.ball.vx, curr.ball.vz, frameDt);
 
     // Aim arrow and pass target while a strike is charging.
@@ -698,6 +747,12 @@ async function start(): Promise<void> {
       lookX = lerp(goalX, bx, 0.4) - (curr.corner ? Math.sign(goalX) * 4 : 0);
       lookZ = bz * (curr.corner ? 0.25 : 0.5);
     }
+    // After a goal, go in close on the scorer.
+    const star = curr.phase === 'goal' && sinceGoal > 0.8 && scorer >= 0 ? curr.players[scorer] : null;
+    if (star) {
+      lookX = star.x;
+      lookZ = star.z;
+    }
     const fx = Math.max(-HALF_LENGTH + 5, Math.min(HALF_LENGTH - 5, lookX));
     const fz = Math.max(-HALF_WIDTH + 3, Math.min(HALF_WIDTH - 3, lookZ));
     const k = 1 - Math.exp(-frameDt * 4);
@@ -707,7 +762,7 @@ async function start(): Promise<void> {
     const sx = (Math.random() - 0.5) * shake;
     const sy = (Math.random() - 0.5) * shake;
     // Closer for strokes and corners.
-    const wantZoom = curr.setPiece?.kind === 'stroke' ? 0.75 : curr.corner ? 0.9 : 1;
+    const wantZoom = star ? 0.5 : curr.setPiece?.kind === 'stroke' ? 0.75 : curr.corner || oneOnOne ? 0.9 : 0.88;
     zoom += (wantZoom - zoom) * (1 - Math.exp(-frameDt * 2.5));
     camera.position.set(camTarget.x + sx, 13 * zoom + sy, camTarget.z + 21 * zoom * flip);
     camera.lookAt(camTarget.x + sx * 0.5, 0, camTarget.z - 1.5 * flip);

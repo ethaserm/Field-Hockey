@@ -45,7 +45,8 @@ Tap **ONLINE** → *Versus* or *Co-op* to host; you get a 4-letter code. A frien
 packages/
   shared/  constants (pitch to FIH scale), types, PlayerCommand, online wire format (net.ts)
   sim/     pure TS game simulation: fixed 60 Hz ticks, Rapier physics, no rendering
-  client/  Three.js rendering, input, HUD, PWA, online play (src/net, src/online.ts)
+  client/  Three.js rendering, input, HUD, PWA, online play (src/net, src/online.ts),
+           player model (src/character-mesh.ts) and animation (src/character.ts)
   server/  headless AI vs AI match runner
 ```
 
@@ -53,7 +54,7 @@ packages/
 
 ```bash
 npm install
-npm run dev        # http://localhost:5190 (also on your Wi-Fi network)
+npm run dev        # http://localhost:5190 (also on your Wi-Fi network); /lab.html poses the player model up close
 npm test           # sim tests
 npm run typecheck
 npm run build

@@ -1,123 +1,7 @@
-// Placeholder player and ball visuals (replaced by real models in Phase 7).
+// The ball and on-pitch markers. Players and umpires are in character.ts.
 
 import * as THREE from 'three';
-import { BALL, HALF_LENGTH, HALF_WIDTH, PLAYER, type PlayerState, type TeamId } from '@dragflick/shared';
-
-export const TEAM_COLORS: Record<TeamId, { shirt: number; shorts: number; gk: number }> = {
-  0: { shirt: 0xe8463c, shorts: 0x0e2440, gk: 0x34d17a },
-  1: { shirt: 0xf5c542, shorts: 0x1a1a1a, gk: 0xb04bff },
-};
-
-const SKIN = 0xd9a77c;
-
-export class PlayerView {
-  readonly root = new THREE.Group();
-  private readonly body = new THREE.Group();
-
-  constructor(state: PlayerState, isKeeper: boolean, kit?: { shirt: number; shorts: number }) {
-    const colors = kit ? { ...kit, gk: kit.shirt } : TEAM_COLORS[state.team];
-    const shirtMat = new THREE.MeshStandardMaterial({ color: isKeeper ? colors.gk : colors.shirt, roughness: 0.7 });
-    const shortsMat = new THREE.MeshStandardMaterial({ color: colors.shorts, roughness: 0.8 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.8 });
-
-    const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.17, 0.85, 10), shortsMat);
-    legs.position.y = 0.43;
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(PLAYER.radius * 0.8, 0.45, 4, 10), shirtMat);
-    torso.position.y = 1.15;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 10), skinMat);
-    head.position.y = 1.63;
-    for (const m of [legs, torso, head]) {
-      m.castShadow = true;
-      this.body.add(m);
-    }
-
-    // Stick: a shaft of fixed length from the hands to the head, posed every frame.
-    const stickMat = new THREE.MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.4 });
-    this.shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1, 6), stickMat);
-    this.shaft.castShadow = true;
-    this.hook = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.05, 0.04), stickMat);
-    this.hook.castShadow = true;
-    this.body.add(this.shaft, this.hook);
-
-    if (kit) this.shaft.visible = this.hook.visible = false; // umpires don't carry a stick
-    this.root.add(this.body);
-  }
-
-  private readonly shaft: THREE.Mesh;
-  private readonly hook: THREE.Mesh;
-  private readonly head = new THREE.Vector3(0.75, 0.04, 0.3);
-  private readonly tmpTarget = new THREE.Vector3();
-  private readonly tmpDir = new THREE.Vector3();
-  private static readonly UP = new THREE.Vector3(0, 1, 0);
-  private static readonly ANCHOR = new THREE.Vector3(0.12, 1.02, 0.08);
-
-  update(s: PlayerState, dt: number): void {
-    this.root.position.set(s.x, 0, s.z);
-    this.root.rotation.y = s.facing;
-    // A small run lean.
-    const speed = Math.hypot(s.vx, s.vz);
-    this.body.rotation.z = -Math.min(0.18, speed * 0.02);
-
-    // Where the stick head should be (local space: +x forward, +z right hand).
-    const side = s.ballSide;
-    const t = this.tmpTarget.set(0.76, 0.04, 0.3 * side);
-    if (s.chargeKind === 'lift') {
-      t.lerp(this.tmpDir.set(0.45, 0.02, 0.32 * side), s.charge);
-    } else if (s.chargeKind) {
-      // Backswing: the head rises behind the player as the strike charges.
-      const back = s.chargeKind === 'shoot' ? 1 : 0.7;
-      t.lerp(this.tmpDir.set(-0.2, 0.95, 0.6), s.charge * back);
-    }
-    let rate = 18;
-    if (s.sinceStrike < 0.28) {
-      // Follow-through after a strike.
-      const k = 1 - s.sinceStrike / 0.28;
-      t.lerp(this.tmpDir.set(1.05, 0.75, -0.15), k);
-      rate = 40;
-    }
-    this.head.lerp(t, 1 - Math.exp(-dt * rate));
-
-    // Shaft from the head towards the hands, always the same length.
-    const dir = this.tmpDir.copy(PlayerView.ANCHOR).sub(this.head).normalize();
-    const len = 0.98;
-    this.shaft.position.copy(this.head).addScaledVector(dir, len / 2);
-    this.shaft.quaternion.setFromUnitVectors(PlayerView.UP, dir);
-    this.shaft.scale.set(1, len, 1);
-    this.hook.position.copy(this.head);
-  }
-}
-
-/** Two umpires, one per half, jogging along with play on opposite sides of the pitch. */
-export class Umpires {
-  readonly root = new THREE.Group();
-  private readonly list = [1, -1].map((side) => {
-    const state: PlayerState = {
-      id: -1, team: 0, x: side * 12, z: -side * (HALF_WIDTH - 5), vx: 0, vz: 0, facing: 0,
-      charge: 0, chargeKind: null, ballSide: 1, sinceStrike: 99, stamina: 1, card: 0, off: 0,
-    };
-    const view = new PlayerView(state, false, { shirt: 0x35c9e8, shorts: 0x101820 });
-    this.root.add(view.root);
-    return { side, state, view };
-  });
-
-  update(bx: number, bz: number, dt: number): void {
-    for (const u of this.list) {
-      const s = u.state;
-      const tx = u.side * Math.max(4, Math.min(HALF_LENGTH - 4, bx * u.side + 5));
-      const tz = -u.side * (HALF_WIDTH - (bx * u.side > HALF_LENGTH - 16 ? 9 : 4));
-      const dx = tx - s.x;
-      const dz = tz - s.z;
-      const d = Math.hypot(dx, dz);
-      const v = Math.min(6, d * 1.2);
-      s.vx = d > 0.3 ? (dx / d) * v : 0;
-      s.vz = d > 0.3 ? (dz / d) * v : 0;
-      s.x += s.vx * dt;
-      s.z += s.vz * dt;
-      s.facing = Math.atan2(-(bz - s.z), bx - s.x); // always watching the ball
-      u.view.update(s, dt);
-    }
-  }
-}
+import { BALL, type PlayerState } from '@dragflick/shared';
 
 /** Ring and arrow marking the player you control. */
 export class Selector {
@@ -168,7 +52,7 @@ export class Selector {
 }
 
 /** The ball is drawn larger than real so it reads on a phone screen. */
-export const BALL_VISUAL_SCALE = 2.6;
+export const BALL_VISUAL_SCALE = 2.3;
 
 export class BallView {
   readonly root = new THREE.Group();

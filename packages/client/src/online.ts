@@ -1,7 +1,7 @@
 // The "Play online" panel: host or join a match by code, see who's in, start, leave.
 
 import { NET_VERSION, cleanCode, cleanName, makeCode, type GameMode, type TeamId } from '@dragflick/shared';
-import { TEAM_COLORS } from './actors';
+import { TEAM_COLORS } from './character';
 import { getRoom, inArtifact, joinRoomChannel, lobbyChannel, localChannel, type Channel } from './net/channel';
 
 const NAME_KEY = 'dragflick.name';

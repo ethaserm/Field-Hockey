@@ -168,7 +168,9 @@ export class TeamAI {
       const mustRelease = m.released;
       m.released = false;
       let cmd: PlayerCommand;
-      if (!live) {
+      if (sim.phase === 'goal' && sim.scorer >= 0 && !sim.isKeeper(id)) {
+        cmd = this.afterGoal(sim, p, ball);
+      } else if (!live) {
         cmd = this.moveTo(p, this.shapeSpot(p, ball.x, ball.z, 'neutral'), false, 1);
       } else if (sim.isKeeper(id) && sim.possessor !== id) {
         cmd = this.keeper(sim, p, ball, lv);
@@ -198,6 +200,18 @@ export class TeamAI {
       if (mustRelease) cmd.pass = cmd.shoot = cmd.lift = cmd.skill = cmd.knock = false;
       out.set(id, cmd);
     }
+  }
+
+  /** The scorer wheels away to the corner and team-mates pile in; the others trudge back. */
+  private afterGoal(sim: Sim, p: Player, ball: { x: number; z: number }): PlayerCommand {
+    const scorer = sim.players[sim.scorer].state;
+    if (scorer.team !== this.team) return this.moveTo(p, this.shapeSpot(p, 0, ball.z, 'neutral'), false, 0.3);
+    if (p.state.id === sim.scorer) {
+      const side = Math.sign(p.state.z) || 1;
+      return this.moveTo(p, { x: attackDir(this.team) * (HALF_LENGTH - 9), z: side * 15 }, false, 0.9);
+    }
+    const a = p.state.id * 2.4;
+    return this.moveTo(p, { x: scorer.x + Math.cos(a) * 1.5, z: scorer.z + Math.sin(a) * 1.5 }, true, 1, 0.3);
   }
 
   // ------------------------------------------------------------ team shape
