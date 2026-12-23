@@ -123,6 +123,62 @@ const AUTO_TAKE_SECONDS = 1.1;
 
 type Surface = Extract<SimEvent, { type: 'bounce' }>['surface'];
 
+/**
+ * Move a player by one tick: running, stamina and turning. Separate from the rest so online
+ * guests can run it for their own player without waiting for the host.
+ */
+export function locomote(s: PlayerState, cmd: PlayerCommand, carrying: boolean, frozen: boolean): void {
+  // Movement: accelerate towards the desired velocity, capped by jog or sprint speed.
+  let mx = cmd.moveX;
+  let mz = cmd.moveZ;
+  const mag = Math.hypot(mx, mz);
+  if (mag > 1) {
+    mx /= mag;
+    mz /= mag;
+  }
+  // Sprinting costs stamina; a tired player can barely sprint.
+  const moving = Math.hypot(cmd.moveX, cmd.moveZ) > 0.3;
+  const sprinting = cmd.sprint && moving && !frozen;
+  if (sprinting) s.stamina = Math.max(0, s.stamina - TUNING.staminaDrain * DT);
+  else s.stamina = Math.min(1, s.stamina + TUNING.staminaRegen * DT * (moving ? 1 : 1.6));
+  const fresh = clamp(s.stamina / 0.3, 0, 1);
+  let maxSpeed = sprinting ? PLAYER.jogSpeed + (PLAYER.sprintSpeed - PLAYER.jogSpeed) * (0.25 + 0.75 * fresh) : PLAYER.jogSpeed;
+  if (carrying) maxSpeed *= TUNING.dribbleSpeed;
+  if (s.chargeKind) maxSpeed *= 0.6; // set your feet to strike
+  const tvx = frozen ? 0 : mx * maxSpeed;
+  const tvz = frozen ? 0 : mz * maxSpeed;
+  const dvx = tvx - s.vx;
+  const dvz = tvz - s.vz;
+  const dv = Math.hypot(dvx, dvz);
+  const rate = (mag > 0.05 ? PLAYER.accel : PLAYER.decel) * DT;
+  if (dv <= rate) {
+    s.vx = tvx;
+    s.vz = tvz;
+  } else {
+    s.vx += (dvx / dv) * rate;
+    s.vz += (dvz / dv) * rate;
+  }
+  s.x += s.vx * DT;
+  s.z += s.vz * DT;
+
+  const limX = HALF_LENGTH + PITCH.runoffEnds - PLAYER.radius;
+  const limZ = HALF_WIDTH + PITCH.runoffSides - PLAYER.radius;
+  s.x = clamp(s.x, -limX, limX);
+  s.z = clamp(s.z, -limZ, limZ);
+
+  // Turn to face the direction of travel (or the stick direction when standing still).
+  const speed = Math.hypot(s.vx, s.vz);
+  let targetFacing: number | null = null;
+  if (frozen) targetFacing = null;
+  else if (speed > 0.4) targetFacing = Math.atan2(-s.vz, s.vx);
+  else if (mag > 0.3) targetFacing = Math.atan2(-mz, mx);
+  if (targetFacing !== null) {
+    const diff = Math.atan2(Math.sin(targetFacing - s.facing), Math.cos(targetFacing - s.facing));
+    const turn = (carrying ? TUNING.dribbleTurnRate : TUNING.turnRate) * DT;
+    s.facing += clamp(diff, -turn, turn);
+  }
+}
+
 export class Sim {
   tick = 0;
   readonly players: Player[] = [];
@@ -426,55 +482,10 @@ export class Sim {
     }
     const frozen = this.isFrozen(s.id);
 
-    // Movement: accelerate towards the desired velocity, capped by jog or sprint speed.
-    let mx = cmd.moveX;
-    let mz = cmd.moveZ;
-    const mag = Math.hypot(mx, mz);
-    if (mag > 1) {
-      mx /= mag;
-      mz /= mag;
-    }
-    // Sprinting costs stamina; a tired player can barely sprint.
-    const moving = Math.hypot(cmd.moveX, cmd.moveZ) > 0.3;
-    const sprinting = cmd.sprint && moving && !frozen;
-    if (sprinting) s.stamina = Math.max(0, s.stamina - TUNING.staminaDrain * DT);
-    else s.stamina = Math.min(1, s.stamina + TUNING.staminaRegen * DT * (moving ? 1 : 1.6));
-    const fresh = clamp(s.stamina / 0.3, 0, 1);
-    let maxSpeed = sprinting ? PLAYER.jogSpeed + (PLAYER.sprintSpeed - PLAYER.jogSpeed) * (0.25 + 0.75 * fresh) : PLAYER.jogSpeed;
-    if (carrying) maxSpeed *= TUNING.dribbleSpeed;
-    if (s.chargeKind) maxSpeed *= 0.6; // set your feet to strike
-    const tvx = frozen ? 0 : mx * maxSpeed;
-    const tvz = frozen ? 0 : mz * maxSpeed;
-    const dvx = tvx - s.vx;
-    const dvz = tvz - s.vz;
-    const dv = Math.hypot(dvx, dvz);
-    const rate = (mag > 0.05 ? PLAYER.accel : PLAYER.decel) * DT;
-    if (dv <= rate) {
-      s.vx = tvx;
-      s.vz = tvz;
-    } else {
-      s.vx += (dvx / dv) * rate;
-      s.vz += (dvz / dv) * rate;
-    }
-    s.x += s.vx * DT;
-    s.z += s.vz * DT;
-
-    const limX = HALF_LENGTH + PITCH.runoffEnds - PLAYER.radius;
-    const limZ = HALF_WIDTH + PITCH.runoffSides - PLAYER.radius;
-    s.x = clamp(s.x, -limX, limX);
-    s.z = clamp(s.z, -limZ, limZ);
-
-    // Turn to face the direction of travel (or the stick direction when standing still).
-    const speed = Math.hypot(s.vx, s.vz);
-    let targetFacing: number | null = null;
-    if (frozen) targetFacing = null;
-    else if (speed > 0.4) targetFacing = Math.atan2(-s.vz, s.vx);
-    else if (mag > 0.3) targetFacing = Math.atan2(-mz, mx);
-    if (targetFacing !== null) {
-      const diff = Math.atan2(Math.sin(targetFacing - s.facing), Math.cos(targetFacing - s.facing));
-      const turn = (carrying ? TUNING.dribbleTurnRate : TUNING.turnRate) * DT;
-      s.facing += clamp(diff, -turn, turn);
-    }
+    locomote(s, cmd, carrying, frozen);
+    const mag = Math.hypot(cmd.moveX, cmd.moveZ);
+    const mx = cmd.moveX / Math.max(1, mag);
+    const mz = cmd.moveZ / Math.max(1, mag);
 
     p.body.setNextKinematicTranslation({ x: s.x, y: PLAYER.height / 2, z: s.z });
 

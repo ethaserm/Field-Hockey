@@ -27,6 +27,7 @@
       <div id="topright">
         <div id="debug"></div>
         <span id="net-pill" hidden></span>
+        <button id="btn-chat" class="pill-btn" aria-label="Quick chat">CHAT</button>
         <button id="btn-online" class="pill-btn" aria-label="Play online">ONLINE</button>
         <button id="btn-mute" class="icon" aria-label="Sound on or off">♪</button>
         <button id="btn-help" class="icon" aria-label="How to play">?</button>
@@ -35,7 +36,11 @@
       <div id="banner"><b></b><small></small></div>
       <div id="card" hidden></div>
       <div id="cine"></div>
+      <div id="chat-log" aria-live="polite"></div>
     </div>
+
+    <div id="chat-menu" hidden></div>
+    <div id="invite" hidden><span></span><button class="yes">Join</button><button class="no">Not now</button></div>
 
     <div id="fulltime" hidden>
       <small>FULL TIME</small>
@@ -60,24 +65,37 @@
 
         <section id="on-menu">
           <div class="row"><label for="on-name">Your name</label><input id="on-name" maxlength="16" autocomplete="nickname" placeholder="Player" /></div>
+          <button id="on-quick" class="primary quick">Quick match <small>play whoever is around</small></button>
           <h4>Host a match</h4>
           <div class="btns">
-            <button data-host="versus" class="primary">Versus <small>you against them</small></button>
-            <button data-host="coop" class="primary alt">Co-op <small>same team against the AI</small></button>
+            <button data-host="versus" class="primary">Versus <small>1 v 1 up to 3 v 3</small></button>
+            <button data-host="coop" class="primary alt">Co-op <small>up to 4 against the AI</small></button>
           </div>
+          <label class="open"><input type="checkbox" id="on-public" checked /> Show my match in the open games list</label>
           <h4>Join a match</h4>
           <form id="on-join" class="row"><input id="on-code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Match code" /><button type="submit" class="primary">Join</button></form>
           <div id="on-games"></div>
+          <h4>Online now</h4>
+          <ul id="on-people" class="people"></ul>
+          <h4>Your record</h4>
+          <div id="on-record" class="note"></div>
         </section>
 
         <section id="on-lobby" hidden>
           <div class="code"><small>Match code</small><b id="on-code-show">····</b></div>
           <p id="on-lobby-msg" class="note"></p>
           <ul id="on-players"></ul>
+          <div id="on-settings">
+            <div class="lengths"><span>Opponents and AI teammates</span><button data-d="easy">Easy</button><button data-d="normal">Normal</button><button data-d="hard">Hard</button></div>
+            <div class="lengths"><span>Quarter length</span><button data-q="120">2 min</button><button data-q="180">3 min</button><button data-q="300">5 min</button></div>
+          </div>
           <div class="btns">
             <button id="on-start" class="primary">Start match</button>
+            <button id="on-ready" class="primary">I'm ready</button>
+            <button id="on-swap">Swap sides</button>
             <button id="on-leave">Leave</button>
           </div>
+          <div id="on-invite"><h4>Invite someone who's online</h4><ul id="on-people2" class="people"></ul></div>
         </section>
       </div>
     </div>

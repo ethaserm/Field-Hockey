@@ -24,6 +24,8 @@ Settings (⚙): opponent difficulty, restart match, camera (Broadcast / Close / 
 
 Goal replays and the opening sweep can be skipped with a tap or key (offline). Add `?nointro` to the URL to turn the sweep off.
 
+Online: quick match, versus (up to 3 v 3) or co-op (up to 4). To test on one computer, open two tabs of the dev build; `?lag=80` adds 80 ms of delay to incoming messages.
+
 On iPhone: Safari → Share → **Add to Home Screen** for fullscreen. Add `?touch` to the URL to see the touch buttons on a PC.
 
 ## Fouls and set pieces

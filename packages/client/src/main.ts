@@ -13,6 +13,9 @@ import {
   type SimSnapshot,
   type RestartKind,
   type TeamId,
+  PHRASES,
+  cleanCode,
+  cleanName,
 } from '@dragflick/shared';
 import { Sim, TeamAI, inCircle, type Difficulty } from '@dragflick/sim';
 import { buildPitch } from './pitch';
@@ -27,8 +30,11 @@ import { Sfx, initSoundSettings } from './audio';
 import { initTuningPanel, loadTuning } from './tuning-panel';
 import { initControlSettings } from './settings';
 import { Switcher, passTargetFor } from './switcher';
-import { GuestSession, HostSession, makeHuman, type Human } from './net/session';
+import { GuestSession, HostSession, makeHuman, nextTurn, type Human } from './net/session';
 import type { Channel } from './net/channel';
+import { Predictor } from './net/predict';
+import { addResult } from './record';
+import { nameTag } from './actors';
 import { initOnline, type LobbyView } from './online';
 const QUARTER_KEY = 'dragflick.quarterSeconds';
 const DIFFICULTY_KEY = 'dragflick.difficulty';
@@ -112,7 +118,12 @@ async function start(): Promise<void> {
   });
   const selector = new Selector();
   // Rings under the other people in an online match.
-  const otherMarkers = [0, 1, 2].map(() => {
+  const tags = [0, 1, 2, 3, 4].map(() => {
+    const t = nameTag();
+    scene.add(t.root);
+    return t;
+  });
+  const otherMarkers = [0, 1, 2, 3, 4].map(() => {
     const m = new Selector(0xffd24a, false);
     m.root.visible = false;
     scene.add(m.root);
@@ -215,6 +226,7 @@ async function start(): Promise<void> {
   document.getElementById('btn-help')!.addEventListener('click', () => setHelp(!helpOpen));
   document.getElementById('help-close')!.addEventListener('click', () => setHelp(false));
   input.onKey = (code) => {
+    if (role !== 'offline' && /^Digit[1-6]$/.test(code)) say(Number(code[5]) - 1);
     if (code === 'KeyH') setHelp(!helpOpen);
     else if (code === 'Escape' && helpOpen) setHelp(false);
   };
@@ -249,7 +261,7 @@ async function start(): Promise<void> {
   const ft = document.getElementById('fulltime')!;
   const ftAgain = document.getElementById('ft-again')!;
   const ftWait = document.getElementById('ft-wait')!;
-  const lengthButtons = [...ft.querySelectorAll<HTMLButtonElement>('.lengths button')];
+  const lengthButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-q]')];
   const markLength = () => lengthButtons.forEach((b) => b.classList.toggle('on', Number(b.dataset.q) === quarterSeconds));
   lengthButtons.forEach((b) =>
     b.addEventListener('click', () => {
@@ -313,6 +325,29 @@ async function start(): Promise<void> {
   // Guests pick who to switch to with the same rules, using the host's picture of the match.
   let guestOthers: number[] = [];
   const guestSw = new Switcher(1, () => guestOthers);
+  /** Moves my own player at once instead of waiting for the host. */
+  const predictor = new Predictor();
+  /** How far each player is drawn from where the host's (delayed) picture has them. */
+  const nudges = new Map<number, { x: number; z: number }>();
+  const session = (key: string, make?: () => string): string => {
+    try {
+      let v = sessionStorage.getItem(key);
+      if (!v && make) sessionStorage.setItem(key, (v = make()));
+      return v ?? '';
+    } catch {
+      return make?.() ?? '';
+    }
+  };
+  const forgetMatch = () => {
+    try {
+      sessionStorage.removeItem('dragflick.last');
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  /** This tab's identity, so a host can give me my place back. */
+  const uid = session('dragflick.uid', () => Math.random().toString(36).slice(2, 14));
+  let quickWait = -1;
   const netPill = document.getElementById('net-pill')!;
 
   const setRole = (r: typeof role) => {
@@ -320,6 +355,12 @@ async function start(): Promise<void> {
     if (r !== 'offline') intro = -1;
     replay.stop();
     document.body.classList.toggle('net-guest', r === 'guest');
+    document.body.classList.toggle('net', r !== 'offline');
+    chatMenu.hidden = true;
+    predictor.clear();
+    nudges.clear();
+    heard.clear();
+    quickWait = -1;
     netPill.hidden = r === 'offline';
     updatePaused();
   };
@@ -329,31 +370,100 @@ async function start(): Promise<void> {
     hostSession = null;
     guest = null;
     humans.splice(1);
+    local.team = local.sw.team = 0;
     myTeam = 0;
     flip = 1;
     setRole('offline');
   };
+  const startOnline = () => {
+    if (!hostSession) return;
+    quickWait = -1;
+    resetLocalMatch();
+    hostSession.startMatch();
+    controlled = local.sw.controlled;
+  };
+
+  // Quick chat: everyone in the match reads everyone's latest phrase.
+  const chatLog = document.getElementById('chat-log')!;
+  const chatMenu = document.getElementById('chat-menu')!;
+  const heard = new Map<string, number>();
+  let chatN = Math.floor(Math.random() * 1e6);
+  let chatAt = 0;
+  const matchChannel = () => hostSession?.ch ?? guest?.ch ?? null;
+  const showChat = (name: string, team: TeamId, text: string) => {
+    const line = document.createElement('div');
+    const who = document.createElement('b');
+    who.textContent = name;
+    who.style.color = hex(TEAM_COLORS[team].shirt);
+    line.append(who, text);
+    line.addEventListener('animationend', () => line.remove());
+    chatLog.append(line);
+    while (chatLog.children.length > 4) chatLog.firstChild!.remove();
+  };
+  const say = (i: number) => {
+    chatMenu.hidden = true;
+    const now = performance.now();
+    if (!PHRASES[i] || !matchChannel() || now - chatAt < 1200) return;
+    chatAt = now;
+    matchChannel()!.set({ em: [++chatN, i] });
+    showChat('You', myTeam, PHRASES[i]);
+  };
+  PHRASES.forEach((text, i) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.addEventListener('click', () => say(i));
+    chatMenu.append(b);
+  });
+  document.getElementById('btn-chat')!.addEventListener('click', () => (chatMenu.hidden = !chatMenu.hidden));
+  const hearChat = () => {
+    const people = guest ? guest.hu.map(([team, , name]) => ({ team, name })) : humans.map((h) => ({ team: h.team, name: h.name }));
+    for (const p of matchChannel()?.peers() ?? []) {
+      const em = p.state.em;
+      if (p.isMe || !Array.isArray(em)) continue;
+      const n = Number(em[0]);
+      const was = heard.get(p.id);
+      heard.set(p.id, n);
+      const text = PHRASES[Number(em[1])];
+      const name = cleanName(p.state.name);
+      const who = people.find((h) => h.name === name); // only people in the match
+      if (was !== undefined && was !== n && text && who) showChat(name, who.team, text);
+    }
+    // First sight of someone: whatever they said before now is old news.
+    for (const p of matchChannel()?.peers() ?? []) if (!heard.has(p.id)) heard.set(p.id, -1);
+  };
+
   const online = initOnline({
-    host(ch: Channel, code: string, mode: GameMode, name: string) {
+    host(ch: Channel, code: string, mode: GameMode, name: string, quick: boolean) {
       endOnline();
       local.name = name;
       hostSession = new HostSession(ch, code, mode, name, humans);
       setRole('host');
+      if (quick) quickWait = 5;
       resetLocalMatch();
     },
     join(ch: Channel, code: string, name: string) {
       endOnline();
-      guest = new GuestSession(ch, code, name, performance.now());
+      guest = new GuestSession(ch, code, name, performance.now(), uid);
+      guestStatus = '';
+      guestMatch = 0;
+      predictedTick = -1;
       setRole('guest');
       ft.hidden = true;
     },
-    start() {
-      if (!hostSession) return;
-      resetLocalMatch();
-      hostSession.startMatch();
+    start: startOnline,
+    swap() {
+      if (guest) guest.wantTeam = (1 - guest.team) as TeamId;
+      else if (hostSession) {
+        hostSession.setTeam(local, (1 - local.team) as TeamId);
+        myTeam = local.team;
+        flip = myTeam === 1 ? -1 : 1;
+      }
+    },
+    ready() {
+      if (guest) guest.ready = !guest.ready;
     },
     leave() {
-      online.unadvertise();
+      forgetMatch();
       endOnline();
       resetLocalMatch();
     },
@@ -367,10 +477,18 @@ async function start(): Promise<void> {
           message: live
             ? 'Match in progress. Others can still join with the code.'
             : humans.length === 1
-              ? 'Send this code to a friend. They open the game, tap ONLINE and type it in. Waiting for players…'
-              : 'Ready when you are.',
-          players: humans.map((h) => ({ name: h.name, team: h.team, you: h === local })),
+              ? quickWait >= 0
+                ? 'Looking for an opponent… You can also send a friend this code.'
+                : 'Send this code to a friend. They open the game, tap ONLINE and type it in. Waiting for players…'
+              : quickWait >= 0
+                ? `Opponent found! Starting in ${Math.ceil(quickWait)}…`
+                : humans.slice(1).every((h) => h.ready)
+                  ? 'Everyone is ready.'
+                  : 'Start when you like. Players can pick a side and say when they are ready.',
+          players: humans.map((h) => ({ name: h.name, team: h.team, you: h === local, ready: h !== local && h.ready })),
           canStart: true,
+          canSwap: !live && hostSession.mode === 'versus',
+          ready: true,
           live,
         };
       }
@@ -391,8 +509,10 @@ async function start(): Promise<void> {
           mode: g.mode,
           message,
           warn,
-          players: g.hu.map(([team, ctl, name], i) => ({ name: i === 0 ? `${name} (host)` : name, team, you: i > 0 && team === g.team && ctl === g.ctl })),
+          players: g.hu.map(([team, , name, ready], i) => ({ name: i === 0 ? `${name} (host)` : name, team, you: i === g.meIndex, ready: i > 0 && ready })),
           canStart: false,
+          canSwap: g.status === 'lobby' && g.mode === 'versus',
+          ready: g.ready,
           live: g.status === 'live',
         };
       }
@@ -549,6 +669,12 @@ async function start(): Promise<void> {
         happyTeam = h === a ? null : h > a ? 0 : 1;
         if (happyTeam !== null) stadium.goal(happyTeam);
         scorer = -1;
+        if (role !== 'offline') {
+          const people = guest ? guest.hu.map(([team, , name]) => ({ team, name })) : humans;
+          const them = people.filter((h) => h.team !== myTeam).map((h) => h.name);
+          const mode = guest?.mode ?? hostSession!.mode;
+          if (mode === 'coop' || them.length) addResult(mode, myTeam, [h, a], them);
+        }
         if (happyTeam !== null) sfx.roar(happyTeam);
         else sfx.applause();
         setTimeout(() => showFullTime(e.score, e.shootout), 2600);
@@ -614,10 +740,20 @@ async function start(): Promise<void> {
     local.sw.auto = controls.autoSwitch();
 
     if (hostSession) {
-      const { joined, left } = hostSession.poll(curr);
-      for (const h of joined) if (hostSession.epoch > 0) showBanner(`${h.name} joined`, TEAM_NAME[h.team], hex(TEAM_COLORS[h.team].shirt), 2);
+      const { joined, left } = hostSession.poll(curr, now);
+      for (const h of joined) if (hostSession.epoch > 0) showBanner(`${h.name} ${h.returned ? 'is back' : 'joined'}`, TEAM_NAME[h.team], hex(TEAM_COLORS[h.team].shirt), 2);
       for (const h of left) showBanner(`${h.name} left`, 'The AI takes over', '#ffffff', 2);
-      if (hostSession.epoch === 0) accumulator = 0; // waiting in the lobby
+      if (hostSession.epoch === 0) {
+        accumulator = 0; // waiting in the lobby
+        // A quick match starts by itself once someone turns up.
+        if (quickWait >= 0) {
+          quickWait = humans.length > 1 ? quickWait - frameDt : 5;
+          if (quickWait < 0) {
+            startOnline();
+            online.setOpen(false);
+          }
+        }
+      }
     }
 
     while (accumulator >= DT) {
@@ -645,6 +781,7 @@ async function start(): Promise<void> {
       replay.record(curr);
       for (const e of sim.drainEvents()) {
         for (const h of humans) h.sw.onEvent(e, curr);
+        if (e.type === 'setPiece') nextTurn(e.team);
         hostSession?.record(e, curr.tick);
         handleEvent(e);
       }
@@ -661,21 +798,44 @@ async function start(): Promise<void> {
     g.poll(now);
     if (g.status !== guestStatus) {
       if (g.status === 'hostLeft' || g.status === 'notFound' || g.status === 'full') online.setOpen(true);
-      if (g.status === 'live' && guestStatus === 'lobby' && online.open) online.setOpen(false);
+      if (g.status === 'live' && guestStatus !== 'live' && online.open) online.setOpen(false);
       if (g.status === 'lobby' || g.status === 'live') {
         myTeam = g.team;
         flip = myTeam === 1 ? -1 : 1;
         guestSw.team = myTeam;
       }
+      if (g.status === 'live') {
+        try {
+          sessionStorage.setItem('dragflick.last', g.code);
+        } catch {
+          /* storage unavailable */
+        }
+      } else if (g.status === 'hostLeft' || g.status === 'notFound') forgetMatch();
       guestStatus = g.status;
     }
+    // Sides can change in the lobby.
+    if ((g.status === 'lobby' || g.status === 'live') && myTeam !== g.team) {
+      myTeam = g.team;
+      flip = myTeam === 1 ? -1 : 1;
+      guestSw.team = myTeam;
+    }
     if (g.newMatch !== guestMatch) {
+      predictor.clear();
+      nudges.clear();
       guestMatch = g.newMatch;
       ft.hidden = true;
     }
     controlled = g.controlled(now);
     guestOthers = g.hu.filter(([t, c]) => t === myTeam && c !== controlled).map(([, c]) => c);
     guestSw.controlled = controlled;
+    // My own player: start from the host's newest word and replay what it hasn't seen.
+    const fresh = g.buf.latest;
+    if (fresh && fresh.tick !== predictedTick) {
+      predictedTick = fresh.tick;
+      const p = fresh.players[controlled];
+      if (p && fresh.phase === 'play' && p.off === 0 && !g.locked && g.status === 'live') predictor.reconcile(p, g.ack, fresh.possessor === controlled);
+      else predictor.clear();
+    }
 
     accumulator += frameDt;
     while (accumulator >= DT) {
@@ -689,7 +849,9 @@ async function start(): Promise<void> {
         );
       }
       lastCmd = cmd;
+      const before = g.seq;
       g.send(cmd, now);
+      predictor.step(cmd, g.seq > before ? g.seq : g.seq + 1);
       accumulator -= DT;
     }
     const r = g.buf.advance(frameDt);
@@ -702,6 +864,24 @@ async function start(): Promise<void> {
     return r.t;
   };
 
+  let predictedTick = -1;
+  /** Work out how far to draw players from the host's delayed picture: mine ahead, others easing back. */
+  const updateNudges = (dt: number) => {
+    const p = predictor.id === controlled ? predictor.view(Math.min(1, accumulator / DT)) : null;
+    for (const [id, n] of nudges) {
+      if (id === controlled && p) continue;
+      const k = Math.exp(-dt * 7);
+      n.x *= k;
+      n.z *= k;
+      if (Math.hypot(n.x, n.z) < 0.01) nudges.delete(id);
+    }
+    blend = p && blendId === controlled ? Math.min(1, blend + dt * 5) : 0;
+    blendId = controlled;
+    return p;
+  };
+  const ballNudge = { x: 0, z: 0 };
+  let blend = 0;
+  let blendId = -1;
   let pillTime = 0;
   let replayed = false;
   let dribbled = 0;
@@ -748,9 +928,23 @@ async function start(): Promise<void> {
     const cine = cinematic();
     document.body.classList.toggle('cinema', cine);
     cineTag.textContent = replay.active ? 'REPLAY' : 'HOME v AWAY';
-    const bx = lerp(from.ball.x, to.ball.x, alpha);
+    let bx = lerp(from.ball.x, to.ball.x, alpha);
     const by = lerp(from.ball.y, to.ball.y, alpha);
-    const bz = lerp(from.ball.z, to.ball.z, alpha);
+    let bz = lerp(from.ball.z, to.ball.z, alpha);
+    // Guests: my player where my buttons have taken them, and the ball with them if it's on my stick.
+    const ahead = guest && !shown ? updateNudges(frameDt) : null;
+    if (guest && ahead) {
+      const p = interpPlayer(from.players[controlled], to.players[controlled], alpha);
+      nudges.set(controlled, { x: (ahead.x - p.x) * blend, z: (ahead.z - p.z) * blend });
+    }
+    const carrierId = to.possessor;
+    if (guest && !shown) {
+      const n = nudges.get(carrierId);
+      ballNudge.x += ((n?.x ?? 0) - ballNudge.x) * (1 - Math.exp(-frameDt * (n ? 25 : 9)));
+      ballNudge.z += ((n?.z ?? 0) - ballNudge.z) * (1 - Math.exp(-frameDt * (n ? 25 : 9)));
+      bx += ballNudge.x;
+      bz += ballNudge.z;
+    }
     if (curr.phase !== 'goal' && curr.phase !== 'fullTime') happyTeam = null;
     sinceGoal += frameDt;
     // Keepers go for shots just before they arrive (saved or not).
@@ -765,6 +959,16 @@ async function start(): Promise<void> {
     let me: PlayerState = to.players[controlled];
     for (let i = 0; i < to.players.length; i++) {
       const s = interpPlayer(from.players[i], to.players[i], alpha);
+      const nudge = shown ? undefined : nudges.get(i);
+      if (nudge) {
+        s.x += nudge.x;
+        s.z += nudge.z;
+        if (ahead && i === controlled) {
+          s.vx = ahead.vx;
+          s.vz = ahead.vz;
+          s.facing = lerpAngle(s.facing, ahead.facing, blend);
+        }
+      }
       const mood = happyTeam === null || (shown && to.phase !== 'goal') || s.off > 0 ? null : s.team === happyTeam ? 'celebrate' : 'dejected';
       playerViews[i].update(s, dt, { ball: ballScene, hasBall: to.possessor === i }, mood);
       if (i === controlled) me = s;
@@ -772,13 +976,15 @@ async function start(): Promise<void> {
     selector.root.visible = curr.phase !== 'goal' && curr.phase !== 'fullTime' && intro < 0;
     selector.update(me, frameDt);
     // Markers under the other people playing.
-    const others: number[] = guest
-      ? guest.hu.map(([, c]) => c).filter((c) => c !== controlled)
-      : humans.filter((h) => h !== local).map((h) => h.sw.controlled);
+    const others: { id: number; name: string }[] = guest
+      ? guest.hu.filter((_, i) => i !== guest!.meIndex).map(([, id, name]) => ({ id, name }))
+      : humans.filter((h) => h !== local).map((h) => ({ id: h.sw.controlled, name: h.name }));
+    hearChat();
     otherMarkers.forEach((m, i) => {
-      const id = others[i];
-      m.root.visible = id !== undefined && id >= 0 && !!curr.players[id] && selector.root.visible;
+      const id = others[i]?.id ?? -1;
+      m.root.visible = id >= 0 && !!curr.players[id] && selector.root.visible;
       if (m.root.visible) m.update(interpPlayer(prev.players[id], curr.players[id], liveAlpha), frameDt);
+      tags[i].show(m.root.visible && !cine ? others[i].name : '', curr.players[id]?.team ?? 0, playerViews[id]?.root.position);
     });
     const raw = curr.players[controlled];
     input.showCharge(raw.chargeKind, raw.charge);
@@ -887,11 +1093,11 @@ async function start(): Promise<void> {
     if (pillTime > 0.5) {
       pillTime = 0;
       if (hostSession) {
-        netPill.textContent = `HOST ${hostSession.code} · ${humans.length} ${humans.length === 1 ? 'player' : 'players'}`;
+        netPill.textContent = `${humans.length} ${humans.length === 1 ? 'player' : 'players'}`;
         netPill.classList.remove('bad');
       } else if (guest) {
         const ok = guest.status === 'live' || guest.status === 'lobby';
-        netPill.textContent = ok ? `${guest.code} · ${Math.round(guest.rtt)} ms` : `${guest.code} · ${guest.status === 'searching' ? 'connecting…' : 'disconnected'}`;
+        netPill.textContent = ok ? `${Math.round(guest.rtt)} ms` : `${guest.code} · ${guest.status === 'searching' ? 'connecting…' : 'disconnected'}`;
         netPill.classList.toggle('bad', !ok || guest.rtt > 220);
       }
     }
@@ -909,6 +1115,9 @@ async function start(): Promise<void> {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+  // Reloaded in the middle of someone's match: offer the way back.
+  const unfinished = cleanCode(session('dragflick.last'));
+  if (unfinished) online.offer(`Go back to match ${unfinished}?`, unfinished);
 
   document.getElementById('loading')!.classList.add('gone');
 
@@ -932,6 +1141,8 @@ async function start(): Promise<void> {
     get guest() {
       return guest;
     },
+    predictor,
+    views: playerViews,
     get host() {
       return hostSession;
     },

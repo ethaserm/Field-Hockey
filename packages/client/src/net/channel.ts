@@ -98,6 +98,9 @@ export async function lobbyChannel(): Promise<Channel | null> {
 
 // ----------------------------------------------------------------- local
 
+/** `?lag=80` holds every message back by 80 ms (give or take a little), to test on one computer. */
+const LAG = Math.max(0, Math.min(1000, Number(new URLSearchParams(location.search).get('lag')) || 0));
+
 const TAB_ID = Math.random().toString(36).slice(2, 10);
 
 /** Tabs of this browser on the same page. For testing online play on one computer. */
@@ -125,7 +128,8 @@ export function localChannel(name: string): Channel {
     lastSend = performance.now();
     bc.postMessage({ from: TAB_ID, state: mine, bye });
   };
-  bc.onmessage = (ev) => {
+  const receive = (ev: MessageEvent) => {
+    if (left) return;
     const d = ev.data as { from?: unknown; state?: unknown; bye?: unknown; hello?: unknown };
     if (typeof d?.from !== 'string') return;
     if (d.hello) send();
@@ -133,6 +137,7 @@ export function localChannel(name: string): Channel {
     else if (d.state && typeof d.state === 'object') others.set(d.from, { state: d.state as Record<string, unknown>, seen: performance.now() });
     dirty = true;
   };
+  bc.onmessage = LAG ? (ev) => setTimeout(() => receive(ev), LAG * (0.85 + Math.random() * 0.3)) : receive;
   const beat = setInterval(() => send(), 1000);
   bc.postMessage({ from: TAB_ID, hello: true });
   addEventListener('pagehide', () => !left && send(true));
@@ -140,6 +145,7 @@ export function localChannel(name: string): Channel {
   return {
     kind: 'local',
     set(patch) {
+      if (left) return;
       mine = { ...mine };
       for (const [k, v] of Object.entries(patch)) {
         if (v === null) delete mine[k];
@@ -161,6 +167,7 @@ export function localChannel(name: string): Channel {
       send(true);
       left = true;
       clearInterval(beat);
+      clearTimeout(sendTimer);
       bc.close();
     },
   };

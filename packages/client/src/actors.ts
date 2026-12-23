@@ -156,3 +156,41 @@ export class TargetRing {
     this.root.scale.set(s, s, s);
   }
 }
+
+/** Floating name above another person's player. */
+export function nameTag() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 64;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const root = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false, toneMapped: false, fog: false }));
+  root.scale.set(3, 0.75, 1);
+  root.renderOrder = 10;
+  root.visible = false;
+  let key = '';
+  return {
+    root,
+    show(name: string, team: 0 | 1, at?: THREE.Vector3) {
+      root.visible = name !== '' && !!at;
+      if (!root.visible) return;
+      root.position.set(at!.x, 2.35, at!.z);
+      if (key === name + team) return;
+      key = name + team;
+      const g = c.getContext('2d')!;
+      g.clearRect(0, 0, 256, 64);
+      let size = 34;
+      do g.font = `800 ${size--}px system-ui, sans-serif`; while (g.measureText(name).width > 220 && size > 12);
+      const w = Math.min(250, g.measureText(name).width + 28);
+      g.fillStyle = 'rgba(8, 20, 40, 0.72)';
+      g.fillRect(128 - w / 2, 8, w, 46);
+      g.fillStyle = team === 0 ? '#e8463c' : '#f5c542';
+      g.fillRect(128 - w / 2, 50, w, 5);
+      g.fillStyle = '#fff';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(name, 128, 31);
+      tex.needsUpdate = true;
+    },
+  };
+}

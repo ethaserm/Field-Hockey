@@ -15,13 +15,19 @@ import type {
 import { emptyCommand } from './index';
 
 /** Bumped when the wire format changes: different versions don't play together. */
-export const NET_VERSION = 2;
+export const NET_VERSION = 3;
 /** The host sends a snapshot every this many ticks (30 per second). */
 export const SNAPSHOT_EVERY = 2;
 /** Events stay in snapshots this long so a dropped message doesn't lose a goal. */
 export const EVENT_KEEP_TICKS = 75;
-/** Most people in one online match, host included. */
-export const MAX_HUMANS = 4;
+/** Most people in one online match, host included: 3 v 3, or 4 together against the AI. */
+export const MAX_HUMANS = 6;
+export const maxPlayers = (mode: GameMode): number => (mode === 'coop' ? 4 : MAX_HUMANS);
+export const MAX_PER_SIDE = 3;
+/** Presence states over 4 KiB are refused, so the host trims old events to stay below this. */
+export const STATE_BUDGET = 3900;
+/** Quick chat: fixed phrases only, so there's nothing to moderate. */
+export const PHRASES = ['Nice goal!', 'Great save!', 'Pass it!', 'Well played', 'Unlucky', 'Again?'];
 
 export type GameMode = 'versus' | 'coop';
 

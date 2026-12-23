@@ -4,7 +4,9 @@
 import {
   EVENT_KEEP_TICKS,
   MAX_HUMANS,
+  MAX_PER_SIDE,
   NET_VERSION,
+  STATE_BUDGET,
   SnapshotBuffer,
   cleanName,
   decodeCommand,
@@ -14,6 +16,7 @@ import {
   encodeCommand,
   encodeEvent,
   encodeSnapshot,
+  maxPlayers,
   type GameMode,
   type NetEvent,
   type PlayerCommand,
@@ -38,7 +41,20 @@ export interface Human {
   kn: number;
   rq: number;
   seq: number;
+  /** Same person, even after reconnecting. */
+  uid: string;
+  /** Came back to the place they left. */
+  returned: boolean;
+  ready: boolean;
 }
+
+/** Humans on a team take its set pieces in turn. */
+const turns: [number, number] = [0, 0];
+export const nextTurn = (team: TeamId): void => void turns[team]++;
+
+/** What a guest's place is remembered by if they drop out, and for how long (ms). */
+interface Seat { uid: string; team: TeamId; controlled: number; until: number }
+const SEAT_MS = 120000;
 
 export function makeHuman(id: string, name: string, team: TeamId, humans: Human[]): Human {
   const h: Human = {
@@ -51,11 +67,17 @@ export function makeHuman(id: string, name: string, team: TeamId, humans: Human[
     kn: -1,
     rq: -1,
     seq: 0,
+    uid: '',
+    returned: false,
+    ready: false,
   };
   h.sw = new Switcher(
     team,
-    () => humans.filter((o) => o !== h && o.team === team).map((o) => o.sw.controlled),
-    () => humans.find((o) => o.team === team) === h,
+    () => humans.filter((o) => o !== h && o.team === h.team).map((o) => o.sw.controlled),
+    () => {
+      const mates = humans.filter((o) => o.team === h.team);
+      return mates[turns[h.team] % mates.length] === h;
+    },
   );
   return h;
 }
@@ -71,6 +93,7 @@ export class HostSession {
   private seq = 0;
   private lastPublish = 0;
   private full = new Set<string>();
+  private seats: Seat[] = [];
 
   constructor(
     readonly ch: Channel,
@@ -80,6 +103,25 @@ export class HostSession {
     readonly humans: Human[],
   ) {}
 
+  /** Move someone to the other side (before the match starts). */
+  setTeam(h: Human, team: TeamId): void {
+    if (this.epoch > 0 || this.mode === 'coop' || h.team === team) return;
+    if (this.humans.filter((o) => o.team === team).length >= MAX_PER_SIDE) return;
+    h.team = team;
+    h.sw.team = team;
+    this.spread();
+  }
+
+  /** Give everyone a different player to start with. */
+  private spread(): void {
+    for (const h of this.humans) h.sw.controlled = -1;
+    for (const h of this.humans) {
+      // Centre forward first, then the players around them.
+      const pick = [9, 8, 10, 7, 6, 5].map((n) => n + h.team * 11).find((id) => h.sw.canTake(id));
+      h.sw.controlled = pick ?? h.team * 11 + 9;
+    }
+  }
+
   private teamForNewcomer(): TeamId {
     if (this.mode === 'coop') return 0;
     const n = [0, 0];
@@ -88,7 +130,7 @@ export class HostSession {
   }
 
   /** Read every guest's latest state. Returns what changed, for messages on screen. */
-  poll(s: SimSnapshot): { joined: Human[]; left: Human[] } {
+  poll(s: SimSnapshot, now: number): { joined: Human[]; left: Human[] } {
     const joined: Human[] = [];
     const left: Human[] = [];
     const peers = this.ch.peers();
@@ -96,28 +138,46 @@ export class HostSession {
     for (const p of peers) if (!p.isMe && p.state.v === NET_VERSION && p.state.role === 'guest' && p.state.code === this.code) guests.set(p.id, p);
 
     for (let i = this.humans.length - 1; i >= 1; i--) {
-      if (!guests.has(this.humans[i].id)) left.push(...this.humans.splice(i, 1));
+      const h = this.humans[i];
+      if (guests.has(h.id)) continue;
+      this.humans.splice(i, 1);
+      left.push(h);
+      this.seats = this.seats.filter((q) => q.uid !== h.uid);
+      if (h.uid && this.epoch > 0) this.seats.push({ uid: h.uid, team: h.team, controlled: h.sw.controlled, until: now + SEAT_MS });
     }
+    this.seats = this.seats.filter((q) => q.until > now);
     for (const id of this.full) if (!guests.has(id)) this.full.delete(id);
 
     for (const [id, p] of guests) {
       let h = this.humans.find((x) => x.id === id);
       if (!h) {
-        if (this.humans.length >= MAX_HUMANS) {
+        if (this.humans.length >= maxPlayers(this.mode)) {
           this.full.add(id);
           continue;
         }
-        h = makeHuman(id, cleanName(p.state.name), this.teamForNewcomer(), this.humans);
+        this.full.delete(id);
+        const uid = typeof p.state.uid === 'string' ? p.state.uid.slice(0, 24) : '';
+        let seat = this.seats.find((q) => q.uid === uid && uid !== '');
+        if (seat && this.humans.filter((o) => o.team === seat!.team).length >= (this.mode === 'coop' ? 4 : MAX_PER_SIDE)) seat = undefined;
+        h = makeHuman(id, cleanName(p.state.name), seat?.team ?? this.teamForNewcomer(), this.humans);
+        h.uid = uid;
+        h.returned = !!seat;
         this.humans.push(h);
-        const free = h.sw.nearest(s);
-        h.sw.controlled = this.epoch > 0 && free >= 0 ? free : h.sw.controlled;
-        if (!h.sw.canTake(h.sw.controlled)) h.sw.controlled = free;
+        if (this.epoch === 0) this.spread();
+        else {
+          h.sw.controlled = -1;
+          const free = h.sw.nearest(s);
+          const back = seat?.controlled ?? -1;
+          h.sw.controlled = h.sw.canTake(back) && !(s.players[back].off > 0) ? back : free >= 0 ? free : h.team * 11 + 7;
+        }
         joined.push(h);
       }
       const st = p.state;
       h.name = cleanName(st.name);
       h.cmd = decodeCommand(st.c);
       h.seq = num(st.seq);
+      h.ready = st.rd === 1;
+      if (st.tm === 0 || st.tm === 1) this.setTeam(h, st.tm);
       // Knock-on: a counter, so a quick flick isn't lost between messages.
       if (Array.isArray(st.kn)) {
         const k = num(st.kn[0], -1);
@@ -161,6 +221,8 @@ export class HostSession {
   }
 
   startMatch(): void {
+    turns[0] = turns[1] = 0;
+    this.spread();
     this.epoch++;
   }
 
@@ -172,13 +234,13 @@ export class HostSession {
       mode: this.mode,
       name: this.name,
       live: this.epoch,
-      // [peer, team, ack, controlled, name] for each guest; team -1 = game full.
+      // [peer, team, ack, controlled, stick locked] for each guest; team -1 = game full.
       sl: [
-        ...this.humans.slice(1).map((h) => [h.id, h.team, h.seq, h.sw.controlled]),
-        ...[...this.full].map((id) => [id, -1, 0, -1]),
+        ...this.humans.slice(1).map((h) => [h.id, h.team, h.seq, h.sw.controlled, h.sw.moveLock ? 1 : 0]),
+        ...[...this.full].map((id) => [id, -1, 0, -1, 0]),
       ],
-      // [team, controlled, name] for everyone playing (host first).
-      hu: this.humans.map((h) => [h.team, h.sw.controlled, h.name]),
+      // [team, controlled, name, ready] for everyone playing (host first).
+      hu: this.humans.map((h, i) => [h.team, h.sw.controlled, h.name, i === 0 || h.ready ? 1 : 0]),
     };
   }
 
@@ -186,7 +248,16 @@ export class HostSession {
   publish(s: SimSnapshot | null, now: number): void {
     if (s && this.epoch > 0) {
       if (s.tick % 2 !== 0) return;
-      this.ch.set({ ...this.base(), s: encodeSnapshot(s), ev: this.events.map(encodeEvent) });
+      const state = { ...this.base(), s: encodeSnapshot(s) };
+      // Newest events first until the message is full.
+      let room = STATE_BUDGET - new TextEncoder().encode(JSON.stringify(state)).length;
+      const ev: ReturnType<typeof encodeEvent>[] = [];
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const e = encodeEvent(this.events[i]);
+        if ((room -= JSON.stringify(e).length + 1) < 20) break;
+        ev.unshift(e);
+      }
+      this.ch.set({ ...state, ev });
     } else if (now - this.lastPublish > 250) {
       this.lastPublish = now;
       this.ch.set({ ...this.base(), s: null, ev: [] });
@@ -210,15 +281,23 @@ export class GuestSession {
   hostName = '';
   /** Who the host says I control. */
   ctl = -1;
+  /** Last message of mine the host had seen, and whether it's ignoring my stick (after a pass). */
+  ack = -1;
+  locked = false;
+  /** Side I'd like to play on, and whether I'm ready. */
+  wantTeam: TeamId | -1 = -1;
+  ready = false;
   /** [team, controlled, name] for everyone in the match. */
-  hu: [TeamId, number, string][] = [];
+  hu: [TeamId, number, string, boolean][] = [];
+  /** Which of those is me. */
+  meIndex = -1;
   rtt = 0;
   private epoch = -1;
   private hostState: unknown = null;
   private hostId = '';
   private lastEvSeq = -1;
   private pending: NetEvent[] = [];
-  private seq = 0;
+  seq = 0;
   private sent = new Map<number, number>();
   private lastSend = 0;
   private kn = 0;
@@ -236,6 +315,8 @@ export class GuestSession {
     readonly code: string,
     public name: string,
     now: number,
+    /** Lets the host recognise me if I drop out and come back. */
+    readonly uid = '',
   ) {
     this.started = now;
     this.send(emptyCommand(), now, true);
@@ -272,6 +353,9 @@ export class GuestSession {
     this.team = slot[1] === 1 ? 1 : 0;
     this.ctl = Math.round(num(slot[3], -1));
     const ack = num(slot[2], -1);
+    this.ack = ack;
+    this.locked = slot[4] === 1;
+    this.meIndex = (st.sl as unknown[]).filter((x) => Array.isArray(x) && x[1] !== -1).indexOf(slot) + 1;
     const sentAt = this.sent.get(ack);
     if (sentAt !== undefined) {
       this.rtt = this.rtt ? this.rtt * 0.8 + (now - sentAt) * 0.2 : now - sentAt;
@@ -280,7 +364,7 @@ export class GuestSession {
     this.hu = Array.isArray(st.hu)
       ? (st.hu as unknown[]).filter(Array.isArray).slice(0, MAX_HUMANS).map((x) => {
           const a = x as unknown[];
-          return [a[0] === 1 ? 1 : 0, Math.round(num(a[1], -1)), cleanName(a[2])] as [TeamId, number, string];
+          return [a[0] === 1 ? 1 : 0, Math.round(num(a[1], -1)), cleanName(a[2]), a[3] === 1] as [TeamId, number, string, boolean];
         })
       : [];
 
@@ -346,6 +430,9 @@ export class GuestSession {
       seq: this.seq,
       kn: [this.kn, this.knDir[0], this.knDir[1]],
       rq: [this.rq, this.rqWant],
+      uid: this.uid,
+      tm: this.wantTeam,
+      rd: this.ready ? 1 : 0,
     });
   }
 
