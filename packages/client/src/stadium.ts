@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { HALF_LENGTH, HALF_WIDTH, PITCH } from '@dragflick/shared';
 import { TEAM_COLORS } from './character';
+import { CLUBS, css, ink, matchup } from './teams';
 
 export type TimeOfDay = 'day' | 'dusk' | 'night';
 export type Quality = 'low' | 'medium' | 'high';
@@ -126,7 +127,45 @@ function fanGeometry(): THREE.BufferGeometry {
 
 interface Side { root: THREE.Group; crowd: THREE.InstancedMesh; total: number; hidden: (c: THREE.Vector3) => boolean }
 
+const goalBoard = (team: 0 | 1) =>
+  canvasTexture(1024, 64, (g) => {
+    const shirt = TEAM_COLORS[team].shirt;
+    g.fillStyle = css(shirt);
+    g.fillRect(0, 0, 1024, 64);
+    g.fillStyle = ink(shirt);
+    g.font = 'italic 900 52px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    for (let i = 0; i < 4; i++) g.fillText('GOAL!', 128 + i * 256, 35);
+  });
+
 export class Stadium {
+  /** Seats in each stand: [whose fan (-1 neutral), wears the trim colour, brightness]. */
+  private readonly fans: { mesh: THREE.InstancedMesh; who: [number, boolean, number][] }[] = [];
+  private readonly shells: THREE.MeshLambertMaterial[] = [];
+
+  /** Two different clubs are playing: new colours for the crowd, benches, boards and big screen. */
+  setTeams(): void {
+    const col = new THREE.Color();
+    for (const { mesh, who } of this.fans) {
+      who.forEach(([team, trim, light], i) => {
+        if (team < 0) return;
+        const k = TEAM_COLORS[team as 0 | 1];
+        mesh.setColorAt(i, col.setHex(trim ? k.trim : k.shirt).multiplyScalar(light));
+      });
+      mesh.instanceColor!.needsUpdate = true;
+    }
+    this.shells.forEach((m, t) => m.color.setHex(TEAM_COLORS[t as 0 | 1].shirt));
+    const showing = this.ledGoal.indexOf(this.led.map as (typeof this.ledGoal)[number]);
+    for (const t of [0, 1] as const) {
+      this.ledGoal[t].dispose();
+      this.ledGoal[t] = goalBoard(t);
+      this.ledGoal[t].wrapS = THREE.RepeatWrapping;
+    }
+    if (showing >= 0) this.led.map = this.ledSponsors;
+    this.screenKey = '';
+  }
+
   readonly sun = new THREE.DirectionalLight();
   private readonly hemi = new THREE.HemisphereLight();
   private readonly sides: Side[] = [];
@@ -226,17 +265,7 @@ export class Stadium {
         g.fillText(s, (i + 0.5) * w, 35);
       });
     });
-    const goalBoard = (hex: number, ink: string) =>
-      canvasTexture(1024, 64, (g) => {
-        g.fillStyle = `#${hex.toString(16).padStart(6, '0')}`;
-        g.fillRect(0, 0, 1024, 64);
-        g.fillStyle = ink;
-        g.font = 'italic 900 52px system-ui, sans-serif';
-        g.textAlign = 'center';
-        g.textBaseline = 'middle';
-        for (let i = 0; i < 4; i++) g.fillText('GOAL!', 128 + i * 256, 35);
-      });
-    this.ledGoal = [goalBoard(TEAM_COLORS[0].shirt, '#fff'), goalBoard(TEAM_COLORS[1].shirt, '#1a1a1a')];
+    this.ledGoal = [goalBoard(0), goalBoard(1)];
     for (const t of [this.ledSponsors, ...this.ledGoal]) t.wrapS = THREE.RepeatWrapping;
     this.led = new THREE.MeshBasicMaterial({ map: this.ledSponsors, side: THREE.DoubleSide });
     scene.add(new THREE.Mesh(this.boardGeometry(), this.led));
@@ -353,6 +382,7 @@ export class Stadium {
     const rot = new THREE.Matrix4().makeRotationY(Math.PI); // face the pitch
     const col = new THREE.Color();
     const neutral = [0xdfe5ec, 0x32435c, 0x7d8ea3, 0x3a6ea8, 0x93a86c, 0xb65c4a, 0x23272e, 0xc9b79a];
+    const who: [number, boolean, number][] = [];
     seats.forEach(([x, y, z], i) => {
       m.copy(rot).setPosition(x + (rnd() - 0.5) * 0.1, y, z);
       mesh.setMatrixAt(i, m);
@@ -362,13 +392,17 @@ export class Stadium {
       const r = rnd();
       const fanOf = r < 0.62 ? (rnd() < homeEnd ? 0 : 1) : -1;
       if (fanOf < 0) col.setHex(neutral[Math.floor(rnd() * neutral.length)]);
-      else col.setHex(rnd() < 0.8 ? TEAM_COLORS[fanOf as 0 | 1].shirt : TEAM_COLORS[fanOf as 0 | 1].trim);
-      col.multiplyScalar(0.7 + rnd() * 0.35);
+      const trim = fanOf >= 0 && rnd() >= 0.8;
+      if (fanOf >= 0) col.setHex(trim ? TEAM_COLORS[fanOf as 0 | 1].trim : TEAM_COLORS[fanOf as 0 | 1].shirt);
+      const light = 0.7 + rnd() * 0.35;
+      col.multiplyScalar(light);
+      who.push([fanOf, trim, light]);
       mesh.setColorAt(i, col);
       info.set([rnd(), fanOf === 0 ? 1 : fanOf < 0 ? 0.55 : 0, fanOf === 1 ? 1 : fanOf < 0 ? 0.55 : 0], i * 3);
     });
     g.setAttribute('aFan', new THREE.InstancedBufferAttribute(info, 3));
     mesh.frustumCulled = false;
+    this.fans.push({ mesh, who });
     return { mesh, total: seats.length };
   }
 
@@ -404,6 +438,7 @@ export class Stadium {
       const g = new THREE.Group();
       g.position.set(x, 0, -EDGE_Z - 1.9);
       const shell = new THREE.MeshLambertMaterial({ color: TEAM_COLORS[team].shirt, side: THREE.DoubleSide });
+      this.shells.push(shell);
       const roof = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 8, 10, 1, true, -Math.PI * 0.5, Math.PI * 0.62), shell);
       roof.rotation.z = Math.PI / 2;
       roof.rotation.y = 0;
@@ -472,17 +507,18 @@ export class Stadium {
     const g = this.screenCanvas.getContext('2d')!;
     g.fillStyle = '#081428';
     g.fillRect(0, 0, 512, 256);
-    g.fillStyle = '#e8463c';
+    const [home, away] = [TEAM_COLORS[0].shirt, TEAM_COLORS[1].shirt];
+    g.fillStyle = css(home);
     g.fillRect(0, 0, 256, 62);
-    g.fillStyle = '#f5c542';
+    g.fillStyle = css(away);
     g.fillRect(256, 0, 256, 62);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.font = '900 38px system-ui, sans-serif';
-    g.fillStyle = '#fff';
-    g.fillText('HOME', 128, 33);
-    g.fillStyle = '#1a1a1a';
-    g.fillText('AWAY', 384, 33);
+    g.fillStyle = ink(home);
+    g.fillText(CLUBS[matchup[0]].code, 128, 33);
+    g.fillStyle = ink(away);
+    g.fillText(CLUBS[matchup[1]].code, 384, 33);
     g.fillStyle = '#fff';
     g.font = `italic 900 ${title ? 92 : 112}px system-ui, sans-serif`;
     g.fillText(title || score, 256, 138);

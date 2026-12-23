@@ -124,6 +124,11 @@ export class PlayerView {
   }
   private readonly mesh: THREE.SkinnedMesh;
 
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    this.mesh.skeleton.dispose();
+  }
+
   /** Play a one-off action. `side`: which way (-1 left, 1 right) for saves and stumbles. */
   play(kind: Action, side = 0, high = false): void {
     // A trap or drag never cuts off a swing or dive.

@@ -15,7 +15,7 @@ import type {
 import { emptyCommand } from './index';
 
 /** Bumped when the wire format changes: different versions don't play together. */
-export const NET_VERSION = 3;
+export const NET_VERSION = 4;
 /** The host sends a snapshot every this many ticks (30 per second). */
 export const SNAPSHOT_EVERY = 2;
 /** Events stay in snapshots this long so a dropped message doesn't lose a goal. */

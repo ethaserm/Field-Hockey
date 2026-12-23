@@ -35,10 +35,14 @@ import type { Channel } from './net/channel';
 import { Predictor } from './net/predict';
 import { addResult } from './record';
 import { nameTag } from './actors';
+import { CLUBS, accent, matchup, playerName, setMatchup, teamName, validClub } from './teams';
+import { MatchStats } from './stats';
+import { initMenu, paintTeams, renderScorers, renderStats } from './menu';
+import { recordResult, yourGame, type Cup } from './tournament';
+import { GATES, GATE_HALF, Training, keepBest, type Drill } from './training';
 import { initOnline, type LobbyView } from './online';
 const QUARTER_KEY = 'dragflick.quarterSeconds';
 const DIFFICULTY_KEY = 'dragflick.difficulty';
-const TEAM_NAME = ['HOME', 'AWAY'];
 const RESTART_NAME: Record<RestartKind, string> = {
   pushBack: 'PUSH-BACK',
   freeHit: 'FREE HIT',
@@ -160,15 +164,16 @@ async function start(): Promise<void> {
     { once: true },
   );
 
-  // Top-right buttons.
-  const muteBtn = document.getElementById('btn-mute')!;
-  const syncMute = () => muteBtn.classList.toggle('off', sfx.muted);
+  const muteBtns = document.querySelectorAll<HTMLElement>('[data-mute]');
+  const syncMute = () => muteBtns.forEach((b) => b.classList.toggle('off', sfx.muted));
   syncMute();
   initSoundSettings(sfx);
-  muteBtn.addEventListener('click', () => {
-    sfx.setMuted(!sfx.muted);
-    syncMute();
-  });
+  muteBtns.forEach((b) =>
+    b.addEventListener('click', () => {
+      sfx.setMuted(!sfx.muted);
+      syncMute();
+    }),
+  );
   // Look and camera settings.
   const auto = new AutoQuality();
   let matchTime: TimeOfDay = (['night', 'dusk', 'day'] as const)[Math.floor(Math.random() * 3)];
@@ -186,7 +191,7 @@ async function start(): Promise<void> {
   /** Cinematics: the opening sweep and goal replays. Offline the match waits for them. */
   const replay = new Replay();
   const noIntro = new URLSearchParams(location.search).has('nointro');
-  let intro = noIntro ? -1 : 0; // seconds in, or -1 when it's not running
+  let intro = -1; // seconds in, or -1 when it's not running
   const cineTag = document.getElementById('cine')!;
   const cinematic = () => intro >= 0 || replay.active;
   let soundOn = false;
@@ -198,7 +203,8 @@ async function start(): Promise<void> {
     if (replay.active && role === 'offline') replay.stop();
   };
   window.addEventListener('pointerdown', (e) => {
-    if (!(e.target as Element | null)?.closest?.('#topright, #tuning, #help, #online, #fulltime')) skipCinematic();
+    if (!(e.target as Element | null)?.closest?.('#topright, #tuning, #help, #online, #fulltime, #menu, #pause')) skipCinematic();
+    else soundOn = true;
   });
   window.addEventListener('keydown', (e) => {
     if (!e.repeat && !['KeyH', 'Backquote', 'Escape'].includes(e.code)) skipCinematic();
@@ -211,8 +217,9 @@ async function start(): Promise<void> {
   let paused = false;
   let helpOpen = false;
   let onlineOpen = false;
+  let pauseOpen = false;
   // Pausing only works offline: an online match keeps going.
-  const updatePaused = () => (paused = role === 'offline' && (settingsOpen || helpOpen || onlineOpen));
+  const updatePaused = () => (paused = role === 'offline' && (settingsOpen || helpOpen || onlineOpen || pauseOpen));
   initTuningPanel((open) => {
     settingsOpen = open;
     updatePaused();
@@ -223,15 +230,16 @@ async function start(): Promise<void> {
     updatePaused();
     if (!open) localStorage.setItem('dragflick.seenHelp', '1');
   };
-  document.getElementById('btn-help')!.addEventListener('click', () => setHelp(!helpOpen));
   document.getElementById('help-close')!.addEventListener('click', () => setHelp(false));
   input.onKey = (code) => {
+    if (code === 'KeyP' || (code === 'Escape' && !helpOpen)) {
+      if (!menu.open && ft.hidden && !onlineOpen && !settingsOpen) setPause(!pauseOpen);
+      return;
+    }
     if (role !== 'offline' && /^Digit[1-6]$/.test(code)) say(Number(code[5]) - 1);
     if (code === 'KeyH') setHelp(!helpOpen);
     else if (code === 'Escape' && helpOpen) setHelp(false);
   };
-  // First visit: show how to play.
-  if (!localStorage.getItem('dragflick.seenHelp')) setHelp(true);
 
   // Banner for goals, no-goals and outs.
   const banner = document.getElementById('banner')!;
@@ -249,14 +257,17 @@ async function start(): Promise<void> {
   const scoreEl = document.getElementById('score')!;
   const clockEl = document.getElementById('clock')!;
   const clockText = (s: SimSnapshot) => {
+    if (training && s.shootout) return `${trainingText()} · ${s.shootout.time.toFixed(1)}`;
     if (s.shootout && s.phase !== 'fullTime') return `SHOOTOUT ${s.shootout.goals[0]}–${s.shootout.goals[1]} · ${s.shootout.time.toFixed(1)}`;
     if (s.phase === 'fullTime') return 'FT';
     if (s.phase === 'break' && s.clock <= 0) return s.quarter === 2 ? 'HT' : `END Q${s.quarter}`;
     // Shown as a real 15-minute hockey quarter, whatever the chosen length.
+    if (training) return trainingText();
     const t = Math.ceil((s.clock / s.quarterSeconds) * 900);
     return `Q${s.quarter} ${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
   };
 
+  const cardEl = document.getElementById('card')!;
   // Full-time screen.
   const ft = document.getElementById('fulltime')!;
   const ftAgain = document.getElementById('ft-again')!;
@@ -283,9 +294,20 @@ async function start(): Promise<void> {
     }),
   );
   markDifficulty();
+  const stats = new MatchStats();
+  const breakStats = document.getElementById('break-stats')!;
+  /** The drill or cup being played, if any. */
+  let training: Training | null = null;
+  let cup: Cup | null = null;
+  /** Counts matches, so a late full-time screen can tell it's no longer wanted. */
+  let matchNumber = 0;
   /** A fresh match on this device's sim (offline, or as the host). */
   const resetLocalMatch = () => {
+    matchNumber++;
     ft.hidden = true;
+    breakStats.hidden = true;
+    stats.reset();
+    input.takeFlick();
     replay.clear();
     sim.resetMatch(quarterSeconds);
     ai.forEach((a) => a.reset());
@@ -296,6 +318,7 @@ async function start(): Promise<void> {
   };
   const restartMatch = () => {
     if (role === 'guest') return;
+    if (training) return startDrill(training.drill);
     resetLocalMatch();
     // The next match kicks off at another time of day.
     matchTime = matchTime === 'night' ? 'day' : matchTime === 'day' ? 'dusk' : 'night';
@@ -303,6 +326,147 @@ async function start(): Promise<void> {
     if (role === 'offline' && !noIntro) intro = 0;
     hostSession?.startMatch();
   };
+
+  // ------------------------------------------------------------------ clubs, menus and modes
+
+  /** Put two clubs on the pitch: kits, names, crowd and how well the AI plays. */
+  const useClubs = (home: number, away: number, force = false) => {
+    if (!validClub(home) || !validClub(away) || (!force && matchup[0] === home && matchup[1] === away)) return;
+    setMatchup(home, away);
+    for (const t of [0, 1]) ai[t].rating = CLUBS[matchup[t]];
+    playerViews.forEach((old, i) => {
+      scene.remove(old.root);
+      old.dispose();
+      playerViews[i] = new PlayerView(curr.players[i], i % 11 === 0);
+      scene.add(playerViews[i].root);
+    });
+    stadium.setTeams();
+    paintTeams();
+    replay.clear();
+  };
+
+  /** Cones for the slalom. The next gate glows. */
+  const gates = GATES.map(({ x, z }) => {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshLambertMaterial({ color: 0xff7a1a });
+    for (const side of [-1, 1]) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.45, 12), mat);
+      cone.position.set(x, 0.225, z + side * GATE_HALF);
+      cone.castShadow = true;
+      g.add(cone);
+    }
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(0.16, GATE_HALF * 2), new THREE.MeshBasicMaterial({ color: 0xffe23d, transparent: true, opacity: 0.8, depthWrite: false }));
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(x, 0.02, z);
+    g.add(line);
+    g.visible = false;
+    scene.add(g);
+    return { root: g, mat, line };
+  });
+
+  const goHome = () => {
+    if (role !== 'offline') {
+      forgetMatch();
+      endOnline();
+    }
+    leaveModes();
+    setPause(false);
+    resetLocalMatch();
+    menu.show('home');
+  };
+  /** Back to a plain match: no drill or cup going on. */
+  const leaveModes = () => {
+    training = null;
+    cup = null;
+    intro = -1;
+    sim.shootouts = true;
+    document.body.classList.remove('training');
+    gates.forEach((g) => (g.root.visible = false));
+  };
+  const begin = () => {
+    menu.hide();
+    restartMatch();
+    if (!localStorage.getItem('dragflick.seenHelp')) setHelp(true);
+  };
+  const startDrill = (d: Drill) => {
+    leaveModes();
+    menu.hide();
+    resetLocalMatch();
+    document.body.classList.add('training');
+    training = new Training(d, sim, {
+      placed() {
+        ai.forEach((a) => a.reset());
+        local.sw.reset();
+        replay.clear();
+        prev = curr = sim.snapshot();
+        banner.classList.remove('show');
+      },
+      result: (good, text) => showBanner(text, '', good ? '#57d98a' : '#ffffff', 1.7, true),
+      gate: () => sfx.applause(0.5, 0.5),
+      finished(score) {
+        const best = keepBest(d, score);
+        leaveModes();
+        resetLocalMatch();
+        menu.drillFinished(d, score, best);
+      },
+    });
+    training.next();
+    if (d.id === 'slalom') showBanner('GO!', 'Dribble the ball through the glowing gates', '#ffffff', 2.4, true);
+    if (d.id === 'free') showBanner('FREE PRACTICE', 'Pause to leave', '#ffffff', 2.4, true);
+    if (!localStorage.getItem('dragflick.seenHelp')) setHelp(true);
+  };
+  const trainingText = () => {
+    const t = training!;
+    if (t.drill.id === 'free') return 'Free practice';
+    if (t.drill.id === 'slalom') return `${t.time.toFixed(1)} s`;
+    return `Go ${Math.min(t.attempt + 1, t.drill.tries)} of ${t.drill.tries}`;
+  };
+  const menu = initMenu({
+    play(home, away) {
+      leaveModes();
+      useClubs(home, away);
+      begin();
+    },
+    cupMatch(c) {
+      const g = yourGame(c);
+      if (!g) return;
+      leaveModes();
+      cup = c;
+      sim.shootouts = g.stage > 2; // group matches can be drawn
+      useClubs(c.you, g.a === c.you ? g.b : g.a);
+      begin();
+    },
+    drill: startDrill,
+    online: () => online.setOpen(true),
+    settings: () => document.getElementById('btn-tune')!.click(),
+    help: () => setHelp(true),
+    opened() {
+      banner.classList.remove('show');
+      cardEl.hidden = true;
+    },
+  });
+  const pauseEl = document.getElementById('pause')!;
+  const setPause = (open: boolean) => {
+    pauseOpen = open;
+    pauseEl.hidden = !open;
+    document.getElementById('pause-title')!.textContent = role === 'offline' ? 'Paused' : 'Match menu';
+    document.getElementById('p-restart')!.hidden = role === 'guest' || hostSession?.epoch === 0;
+    updatePaused();
+  };
+  const press = (id: string, then: () => void) =>
+    document.getElementById(id)!.addEventListener('click', () => {
+      setPause(false);
+      then();
+    });
+  document.getElementById('btn-pause')!.addEventListener('click', () => setPause(!pauseOpen));
+  press('p-resume', () => {});
+  press('p-restart', restartMatch);
+  press('p-quit', goHome);
+  press('btn-help', () => setHelp(true));
+  press('btn-online', () => online.setOpen(true));
+  document.getElementById('btn-tune')!.addEventListener('click', () => setPause(false));
+  document.getElementById('net-pill')!.addEventListener('click', () => online.setOpen(true));
+  document.getElementById('ft-menu')!.addEventListener('click', goHome);
   document.getElementById('tune-restart')!.addEventListener('click', restartMatch);
   const showFullTime = (score: [number, number], so: [number, number] | null) => {
     document.getElementById('ft-score')!.textContent = `${score[0]} – ${score[1]}`;
@@ -313,11 +477,18 @@ async function start(): Promise<void> {
     const isGuest = role === 'guest';
     ftAgain.hidden = isGuest;
     ftWait.hidden = !isGuest;
-    ft.querySelectorAll<HTMLElement>('.lengths').forEach((el) => (el.style.display = isGuest ? 'none' : ''));
+    ftAgain.textContent = cup ? 'Continue' : 'Play again';
+    renderStats(document.getElementById('ft-stats')!, stats);
+    renderScorers(document.getElementById('ft-scorers')!, stats);
     ft.hidden = false;
   };
-  ftAgain.addEventListener('click', restartMatch);
-  const hex = (n: number) => `#${n.toString(16).padStart(6, '0')}`;
+  ftAgain.addEventListener('click', () => {
+    if (!cup) return restartMatch();
+    leaveModes();
+    resetLocalMatch();
+    menu.refreshCup();
+    menu.show('cup');
+  });
   const isMine = (player: number) => curr.players[player]?.team === myTeam;
 
   // ------------------------------------------------------------------ online
@@ -352,7 +523,11 @@ async function start(): Promise<void> {
 
   const setRole = (r: typeof role) => {
     role = r;
-    if (r !== 'offline') intro = -1;
+    if (r !== 'offline') {
+      leaveModes();
+      setPause(false);
+      menu.hide();
+    }
     replay.stop();
     document.body.classList.toggle('net-guest', r === 'guest');
     document.body.classList.toggle('net', r !== 'offline');
@@ -394,7 +569,7 @@ async function start(): Promise<void> {
     const line = document.createElement('div');
     const who = document.createElement('b');
     who.textContent = name;
-    who.style.color = hex(TEAM_COLORS[team].shirt);
+    who.style.color = accent(TEAM_COLORS[team].shirt);
     line.append(who, text);
     line.addEventListener('animationend', () => line.remove());
     chatLog.append(line);
@@ -438,6 +613,7 @@ async function start(): Promise<void> {
       local.name = name;
       hostSession = new HostSession(ch, code, mode, name, humans);
       setRole('host');
+      hostSession.clubs = [...matchup];
       if (quick) quickWait = 5;
       resetLocalMatch();
     },
@@ -459,14 +635,15 @@ async function start(): Promise<void> {
         flip = myTeam === 1 ? -1 : 1;
       }
     },
+    clubs(home: number, away: number) {
+      if (!hostSession || hostSession.epoch > 0) return;
+      useClubs(home, away);
+      hostSession.clubs = [home, away];
+    },
     ready() {
       if (guest) guest.ready = !guest.ready;
     },
-    leave() {
-      forgetMatch();
-      endOnline();
-      resetLocalMatch();
-    },
+    leave: goHome,
     view(): LobbyView | null {
       if (hostSession) {
         const live = hostSession.epoch > 0;
@@ -486,6 +663,7 @@ async function start(): Promise<void> {
                   ? 'Everyone is ready.'
                   : 'Start when you like. Players can pick a side and say when they are ready.',
           players: humans.map((h) => ({ name: h.name, team: h.team, you: h === local, ready: h !== local && h.ready })),
+          clubs: hostSession.clubs,
           canStart: true,
           canSwap: !live && hostSession.mode === 'versus',
           ready: true,
@@ -510,6 +688,7 @@ async function start(): Promise<void> {
           message,
           warn,
           players: g.hu.map(([team, , name, ready], i) => ({ name: i === 0 ? `${name} (host)` : name, team, you: i === g.meIndex, ready: i > 0 && ready })),
+          clubs: g.clubs,
           canStart: false,
           canSwap: g.status === 'lobby' && g.mode === 'versus',
           ready: g.ready,
@@ -527,7 +706,6 @@ async function start(): Promise<void> {
   // ------------------------------------------------------------------ events
 
   let hitStop = 0;
-  const cardEl = document.getElementById('card')!;
   let cardTimer = 0;
   /** Who is celebrating (after a goal or a win), and the scorer the camera goes to. */
   let happyTeam: TeamId | null = null;
@@ -553,6 +731,7 @@ async function start(): Promise<void> {
   let sinceShot = 99;
   const placeSound = (x: number, z: number) => sfx.place((x - rig.target.x) * flip, Math.hypot(x - camera.position.x, camera.position.y, z - camera.position.z));
   const handleEvent = (e: SimEvent) => {
+    stats.event(e, curr);
     replay.note(e, curr.tick);
     placeSound(curr.ball.x, curr.ball.z);
     if (!replay.active) animate(e, curr);
@@ -604,7 +783,10 @@ async function start(): Promise<void> {
         break;
       case 'goal': {
         const c = TEAM_COLORS[e.team].shirt;
-        showBanner('GOAL!', `${TEAM_NAME[e.team]} score`, hex(c), 1.7);
+        if (!training) {
+          const by = lastShooter[e.team] >= 0 && !curr.shootout ? playerName(lastShooter[e.team]) : '';
+          showBanner('GOAL!', by ? `${by} scores for ${teamName[e.team]}` : `${teamName[e.team]} score`, accent(c), 1.9);
+        }
         stadium.goal(e.team);
         happyTeam = e.team;
         scorer = lastShooter[e.team];
@@ -617,13 +799,13 @@ async function start(): Promise<void> {
         break;
       }
       case 'noGoal':
-        showBanner('NO GOAL', e.reason, '#ffffff', 2);
+        if (!training) showBanner('NO GOAL', e.reason, '#ffffff', 2);
         sfx.whistle();
         sfx.aww();
         stadium.excite(-1, 0.5);
         break;
       case 'out':
-        showBanner(RESTART_NAME[e.award], `${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.3, true);
+        if (!training) showBanner(RESTART_NAME[e.award], `${teamName[e.awardTeam]} ball`, accent(TEAM_COLORS[e.awardTeam].shirt), 1.3, true);
         umpires.signal('direct', curr.ball.x, attackDir(e.awardTeam));
         sfx.whistle();
         // A shot that went close.
@@ -631,7 +813,7 @@ async function start(): Promise<void> {
         sinceShot = 99;
         break;
       case 'foul':
-        showBanner(RESTART_NAME[e.award], `${e.reason} · ${TEAM_NAME[e.awardTeam]} ball`, hex(TEAM_COLORS[e.awardTeam].shirt), 1.8, true);
+        if (!training) showBanner(RESTART_NAME[e.award], `${e.reason} · ${teamName[e.awardTeam]} ball`, accent(TEAM_COLORS[e.awardTeam].shirt), 1.8, true);
         umpires.signal(e.award === 'freeHit' ? 'direct' : 'corner', curr.ball.x, attackDir(e.awardTeam));
         if (e.reason.includes('ackle')) {
           // Whoever was hacked goes stumbling.
@@ -643,25 +825,29 @@ async function start(): Promise<void> {
         if (e.award === 'stroke' || e.award === 'shortCorner') sfx.applause(0.8, 0.3);
         break;
       case 'advantage':
-        showBanner('ADVANTAGE', 'Play on', hex(TEAM_COLORS[e.team].shirt), 0.9);
+        showBanner('ADVANTAGE', 'Play on', accent(TEAM_COLORS[e.team].shirt), 0.9);
         break;
       case 'card':
         umpires.signal('card', curr.ball.x, 1, e.card);
-        cardEl.textContent = `${CARDS[e.card]} · ${TEAM_NAME[curr.players[e.player]?.team ?? 0]} ${(e.player % 11) + 1}`;
+        cardEl.textContent = `${CARDS[e.card]} · ${playerName(e.player)}, ${teamName[curr.players[e.player]?.team ?? 0]}`;
         cardEl.style.setProperty('--card', CARD_COLORS[e.card] ?? '');
         cardEl.hidden = false;
         cardTimer = 4;
         break;
       case 'setPiece': {
         const hint = HINTS[e.kind];
-        if (hint) showBanner(RESTART_NAME[e.kind], hint[e.team === myTeam ? 0 : 1], hex(TEAM_COLORS[e.team].shirt), 3.2, true);
+        if (hint) showBanner(RESTART_NAME[e.kind], hint[e.team === myTeam ? 0 : 1], accent(TEAM_COLORS[e.team].shirt), 3.2, true);
         break;
       }
       case 'quarterEnd': {
         const title = e.quarter === 4 ? 'FULL TIME' : e.quarter === 2 ? 'HALF-TIME' : `END OF Q${e.quarter}`;
-        showBanner(title, `${curr.score[0]} – ${curr.score[1]}`, '#ffffff', 3);
+        showBanner(title, `${curr.score[0]} – ${curr.score[1]}`, '#ffffff', 3, e.quarter < 4);
         sfx.whistle(e.quarter === 4 ? 'end' : 'long');
         sfx.applause(1, 0.6);
+        if (e.quarter < 4) {
+          renderStats(breakStats, stats, true);
+          breakStats.hidden = false;
+        }
         break;
       }
       case 'fullTime': {
@@ -677,12 +863,19 @@ async function start(): Promise<void> {
         }
         if (happyTeam !== null) sfx.roar(happyTeam);
         else sfx.applause();
-        setTimeout(() => showFullTime(e.score, e.shootout), 2600);
+        // Written down straight away, so closing the page doesn't lose it.
+        if (cup) {
+          recordResult(cup, e.score, e.shootout);
+          menu.refreshCup();
+        }
+        const n = matchNumber;
+        setTimeout(() => n === matchNumber && showFullTime(e.score, e.shootout), 2600);
         break;
       }
     }
   };
 
+  const whoEl = document.getElementById('who')!;
   const debugEl = document.getElementById('debug')!;
   let accumulator = 0;
   let last = performance.now();
@@ -736,12 +929,13 @@ async function start(): Promise<void> {
   const stepLocalMatch = (frameDt: number, now: number) => {
     if (hitStop > 0) hitStop -= frameDt;
     else if (!paused && !(role === 'offline' && cinematic())) accumulator += frameDt;
+    const demo = menu.open && role === 'offline'; // AI against AI behind the menus
     sim.goalSeconds = role === 'host' ? 8.8 : display.replays ? 2.7 : 4.2;
     local.sw.auto = controls.autoSwitch();
 
     if (hostSession) {
       const { joined, left } = hostSession.poll(curr, now);
-      for (const h of joined) if (hostSession.epoch > 0) showBanner(`${h.name} ${h.returned ? 'is back' : 'joined'}`, TEAM_NAME[h.team], hex(TEAM_COLORS[h.team].shirt), 2);
+      for (const h of joined) if (hostSession.epoch > 0) showBanner(`${h.name} ${h.returned ? 'is back' : 'joined'}`, teamName[h.team], accent(TEAM_COLORS[h.team].shirt), 2);
       for (const h of left) showBanner(`${h.name} left`, 'The AI takes over', '#ffffff', 2);
       if (hostSession.epoch === 0) {
         accumulator = 0; // waiting in the lobby
@@ -757,8 +951,8 @@ async function start(): Promise<void> {
     }
 
     while (accumulator >= DT) {
-      const cmd = readCommand();
-      handleSwitching(
+      const cmd = demo ? emptyCommand() : readCommand();
+      if (!demo) handleSwitching(
         cmd,
         local.sw,
         (id) => (local.sw.controlled = id),
@@ -771,15 +965,30 @@ async function start(): Promise<void> {
       lastCmd = cmd;
       prev = curr;
       const cmds = new Map<number, PlayerCommand>();
-      for (const t of [0, 1] as TeamId[]) ai[t].update(sim, cmds, humans.filter((h) => h.team === t).map((h) => h.sw.controlled));
-      for (const h of humans) {
+      for (const t of [0, 1] as TeamId[]) ai[t].update(sim, cmds, demo ? [] : humans.filter((h) => h.team === t).map((h) => h.sw.controlled));
+      if (!demo) for (const h of humans) {
         const c = h === local ? cmd : hostSession!.takeCommand(h);
         cmds.set(h.sw.controlled, h.sw.filter(c, curr));
       }
       sim.step(cmds);
       curr = sim.snapshot();
+      if (demo) {
+        for (const e of sim.drainEvents()) {
+          animate(e, curr);
+          if (e.type === 'goal') {
+            stadium.goal(e.team);
+            happyTeam = e.team;
+          }
+        }
+        if (curr.phase === 'fullTime') resetLocalMatch();
+        accumulator -= DT;
+        continue;
+      }
       replay.record(curr);
+      stats.watch(curr);
+      const drill = training;
       for (const e of sim.drainEvents()) {
+        drill?.event(e);
         for (const h of humans) h.sw.onEvent(e, curr);
         if (e.type === 'setPiece') nextTurn(e.team);
         hostSession?.record(e, curr.tick);
@@ -787,6 +996,8 @@ async function start(): Promise<void> {
       }
       hostSession?.publish(curr, now);
       accumulator -= DT;
+      drill?.tick(curr, DT);
+      if (training !== drill) accumulator = 0; // that was the last go
     }
     if (hostSession && hostSession.epoch === 0) hostSession.publish(null, now);
     controlled = local.sw.controlled;
@@ -813,6 +1024,7 @@ async function start(): Promise<void> {
       } else if (g.status === 'hostLeft' || g.status === 'notFound') forgetMatch();
       guestStatus = g.status;
     }
+    useClubs(...g.clubs);
     // Sides can change in the lobby.
     if ((g.status === 'lobby' || g.status === 'live') && myTeam !== g.team) {
       myTeam = g.team;
@@ -823,6 +1035,8 @@ async function start(): Promise<void> {
       predictor.clear();
       nudges.clear();
       guestMatch = g.newMatch;
+      matchNumber++;
+      stats.reset();
       ft.hidden = true;
     }
     controlled = g.controlled(now);
@@ -859,6 +1073,7 @@ async function start(): Promise<void> {
     prev = r.a;
     curr = r.b;
     replay.record(curr);
+    stats.watch(curr);
     for (const e of g.takeEvents()) handleEvent(e);
     if (curr.phase !== 'fullTime' && !ft.hidden && role === 'guest') ft.hidden = true;
     return r.t;
@@ -888,6 +1103,7 @@ async function start(): Promise<void> {
   let nextTap = 2;
   let wasStar = false;
   let wasShown = false;
+  let wasMenu = true;
   const frame = (now: number) => {
     const frameDt = Math.max(0, Math.min(0.1, (now - last) / 1000)); // the first frame's stamp can be early
     last = now;
@@ -896,7 +1112,7 @@ async function start(): Promise<void> {
     if (controlled < 0 || !curr.players[controlled]) controlled = myTeam === 0 ? 9 : 20;
 
     // What's on screen: the live match, or a replay of it.
-    if (curr.phase === 'goal' && !curr.shootout && display.replays && sinceGoal > 2.2 && !replayed) {
+    if (curr.phase === 'goal' && !curr.shootout && !training && !menu.open && display.replays && sinceGoal > 2.2 && !replayed) {
       replayed = true;
       replay.start();
     }
@@ -927,7 +1143,10 @@ async function start(): Promise<void> {
     if (intro >= 0 && !paused && (intro += frameDt) > INTRO_SECONDS) intro = -1;
     const cine = cinematic();
     document.body.classList.toggle('cinema', cine);
-    cineTag.textContent = replay.active ? 'REPLAY' : 'HOME v AWAY';
+    document.body.classList.toggle('lineup', intro >= 0.5 && intro < INTRO_SECONDS - 0.7);
+    cineTag.textContent = replay.active ? 'REPLAY' : `${teamName[0]} v ${teamName[1]}`;
+    if (curr.phase !== 'break') breakStats.hidden = true;
+    document.body.classList.toggle('interval', !breakStats.hidden);
     let bx = lerp(from.ball.x, to.ball.x, alpha);
     const by = lerp(from.ball.y, to.ball.y, alpha);
     let bz = lerp(from.ball.z, to.ball.z, alpha);
@@ -973,7 +1192,7 @@ async function start(): Promise<void> {
       playerViews[i].update(s, dt, { ball: ballScene, hasBall: to.possessor === i }, mood);
       if (i === controlled) me = s;
     }
-    selector.root.visible = curr.phase !== 'goal' && curr.phase !== 'fullTime' && intro < 0;
+    selector.root.visible = curr.phase !== 'goal' && curr.phase !== 'fullTime' && intro < 0 && !menu.open;
     selector.update(me, frameDt);
     // Markers under the other people playing.
     const others: { id: number; name: string }[] = guest
@@ -1033,18 +1252,20 @@ async function start(): Promise<void> {
     targetRing.update(target, frameDt);
 
     // ---- camera
-    const star = curr.phase === 'goal' && sinceGoal > 0.8 && scorer >= 0 ? curr.players[scorer] : null;
-    if (shown) {
+    const star = curr.phase === 'goal' && sinceGoal > 0.8 && scorer >= 0 && !training && !menu.open ? curr.players[scorer] : null;
+    if (menu.open) rig.menu(ballScene, frameDt);
+    else if (shown) {
       const goal = replay.goalSide * HALF_LENGTH;
       rig.replay(shown.angle, ballScene, goal, flip, frameDt, shown.cut);
     } else if (star) rig.celebrate(star, frameDt, !wasStar);
     else {
-      rig.match(curr, ballScene, me, flip, frameDt, wasStar || wasShown);
+      rig.match(curr, ballScene, me, flip, frameDt, wasStar || wasShown || wasMenu);
       if (intro >= 0) rig.intro(intro / INTRO_SECONDS, flip);
     }
     document.body.classList.toggle('celebrate', star !== null);
     wasStar = star !== null && !shown;
     wasShown = shown !== null;
+    wasMenu = menu.open;
     // A building attack gets the crowd up.
     if (curr.phase === 'play' && curr.possessor >= 0) {
       const t = curr.players[curr.possessor].team;
@@ -1054,7 +1275,7 @@ async function start(): Promise<void> {
     // ---- sound
     if (!paused) sinceShot += frameDt;
     const carrier = curr.phase === 'play' && curr.possessor >= 0 ? curr.players[curr.possessor] : null;
-    if (carrier && !shown && !paused && (dribbled += Math.hypot(carrier.vx, carrier.vz) * frameDt) > nextTap) {
+    if (carrier && !shown && !paused && !menu.open && (dribbled += Math.hypot(carrier.vx, carrier.vz) * frameDt) > nextTap) {
       dribbled = 0;
       nextTap = 1.5 + Math.random() * 1.1;
       placeSound(bx, bz);
@@ -1070,7 +1291,7 @@ async function start(): Promise<void> {
       playing: curr.phase === 'play',
       leader: sh === sa ? null : sh > sa ? 0 : 1,
       paused,
-      music: paused ? 0.25 : intro >= 0 ? 0.7 : shown ? 0.45 : !ft.hidden ? 0.6 : 0,
+      music: menu.open ? 0.6 : paused ? 0.25 : intro >= 0 ? 0.7 : shown ? 0.45 : !ft.hidden ? 0.6 : 0,
       flip,
     });
     if (display.graphics === 'auto' && !paused && auto.sample(frameDt)) applyDisplay();
@@ -1080,11 +1301,19 @@ async function start(): Promise<void> {
       bannerTimer -= frameDt;
       if (bannerTimer <= 0) banner.classList.remove('show');
     }
-    scoreEl.textContent = `${curr.score[0]} – ${curr.score[1]}`;
+    scoreEl.textContent = training ? (training.drill.id === 'slalom' ? `${training.gate}/8` : String(training.score)) : `${curr.score[0]} – ${curr.score[1]}`;
+    whoEl.textContent = selector.root.visible ? `${(controlled % 11) + 1}  ${playerName(controlled)}` : '';
+    if (training?.drill.id === 'slalom') {
+      gates.forEach((g, i) => {
+        g.root.visible = true;
+        g.line.visible = i === training!.gate;
+        g.mat.color.setHex(i < training!.gate ? 0x57d98a : i === training!.gate ? 0xffe23d : 0xff7a1a);
+      });
+    }
     clockEl.textContent = clockText(curr);
     stadium.setScreen(scoreEl.textContent, clockEl.textContent, shown ? 'REPLAY' : curr.phase === 'goal' ? 'GOAL!' : '');
     // 5 m ring around the ball at set pieces.
-    fiveRing.visible = !cine && curr.phase === 'setPiece' && !HINTS[curr.setPiece?.kind ?? 'freeHit'];
+    fiveRing.visible = !cine && !menu.open && curr.phase === 'setPiece' && !HINTS[curr.setPiece?.kind ?? 'freeHit'];
     if (fiveRing.visible) fiveRing.position.set(curr.ball.x, 0.02, curr.ball.z);
 
     renderer.render(scene, camera);
@@ -1119,6 +1348,10 @@ async function start(): Promise<void> {
   const unfinished = cleanCode(session('dragflick.last'));
   if (unfinished) online.offer(`Go back to match ${unfinished}?`, unfinished);
 
+  useClubs(...menu.picks, true);
+  // `?nointro` goes straight onto the pitch (for testing).
+  if (noIntro) begin();
+  else menu.show('home');
   document.getElementById('loading')!.classList.add('gone');
 
   // Debug hook for automated checks (Playwright).
@@ -1140,6 +1373,11 @@ async function start(): Promise<void> {
     },
     get guest() {
       return guest;
+    },
+    menu,
+    stats,
+    get training() {
+      return training;
     },
     predictor,
     views: playerViews,

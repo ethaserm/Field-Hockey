@@ -93,6 +93,8 @@ export class HostSession {
   private seq = 0;
   private lastPublish = 0;
   private full = new Set<string>();
+  /** The clubs playing: [home, away]. */
+  clubs: [number, number] = [0, 1];
   private seats: Seat[] = [];
 
   constructor(
@@ -234,6 +236,7 @@ export class HostSession {
       mode: this.mode,
       name: this.name,
       live: this.epoch,
+      tk: this.clubs,
       // [peer, team, ack, controlled, stick locked] for each guest; team -1 = game full.
       sl: [
         ...this.humans.slice(1).map((h) => [h.id, h.team, h.seq, h.sw.controlled, h.sw.moveLock ? 1 : 0]),
@@ -289,13 +292,16 @@ export class GuestSession {
   ready = false;
   /** [team, controlled, name] for everyone in the match. */
   hu: [TeamId, number, string, boolean][] = [];
+  /** The clubs playing, as the host chose. */
+  clubs: [number, number] = [0, 1];
   /** Which of those is me. */
   meIndex = -1;
   rtt = 0;
   private epoch = -1;
   private hostState: unknown = null;
   private hostId = '';
-  private lastEvSeq = -1;
+  /** Newest event played (-2: nothing heard from the host yet). */
+  private lastEvSeq = -2;
   private pending: NetEvent[] = [];
   seq = 0;
   private sent = new Map<number, number>();
@@ -340,6 +346,7 @@ export class GuestSession {
     const st = host.state;
     this.mode = st.mode === 'coop' ? 'coop' : 'versus';
     this.hostName = cleanName(st.name, 'Host');
+    if (Array.isArray(st.tk)) this.clubs = [Math.round(num(st.tk[0], 0)), Math.round(num(st.tk[1], 1))];
     const me = this.ch.peers().find((p) => p.isMe)?.id;
     const slot = Array.isArray(st.sl) ? (st.sl as unknown[]).find((x) => Array.isArray(x) && x[0] === me) as unknown[] | undefined : undefined;
     if (!slot) {
@@ -381,7 +388,7 @@ export class GuestSession {
     if (Array.isArray(st.ev)) {
       const evs = (st.ev as unknown[]).map((e) => decodeEvent(e)).filter((e): e is NetEvent => !!e);
       // Joining mid-match: don't replay what already happened.
-      if (this.lastEvSeq < 0 && evs.length) this.lastEvSeq = Math.max(...evs.map((e) => e.seq));
+      if (this.lastEvSeq === -2) this.lastEvSeq = Math.max(-1, ...evs.map((e) => e.seq));
       for (const e of evs) if (e.seq > this.lastEvSeq) {
         this.pending.push(e);
         this.lastEvSeq = e.seq;

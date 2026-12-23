@@ -2,6 +2,7 @@
 
 import { NET_VERSION, maxPlayers, cleanCode, cleanName, makeCode, type GameMode, type TeamId } from '@dragflick/shared';
 import { TEAM_COLORS } from './character';
+import { CLUBS, teamName } from './teams';
 import { loadRecord, tallyText } from './record';
 import { getRoom, inArtifact, joinRoomChannel, lobbyChannel, localChannel, type Channel } from './net/channel';
 
@@ -16,6 +17,7 @@ export interface LobbyView {
   warn?: boolean;
   players: { name: string; team: TeamId; you: boolean; ready: boolean }[];
   canStart: boolean;
+  clubs: [number, number];
   /** Can choose a side right now. */
   canSwap: boolean;
   ready: boolean;
@@ -27,6 +29,8 @@ export interface OnlineHooks {
   join(ch: Channel, code: string, name: string): void;
   start(): void;
   swap(): void;
+  /** The host picks who plays. */
+  clubs(home: number, away: number): void;
   ready(): void;
   leave(): void;
   view(): LobbyView | null;
@@ -310,6 +314,17 @@ export function initOnline(hooks: OnlineHooks) {
     refresh();
   });
 
+  const clubPickers = [$<HTMLSelectElement>('on-home'), $<HTMLSelectElement>('on-away')];
+  clubPickers.forEach((sel, side) => {
+    CLUBS.forEach((c, i) => sel.add(new Option(c.name, String(i))));
+    sel.addEventListener('change', () => {
+      const [h, a] = clubPickers.map((x) => Number(x.value));
+      if (h !== a) hooks.clubs(h, a);
+      else hooks.clubs(...(side === 0 ? [h, (h + 1) % CLUBS.length] : [(a + 1) % CLUBS.length, a]) as [number, number]);
+      refresh();
+    });
+  });
+
   let open = false;
   let timer = 0;
   const setOpen = (o: boolean) => {
@@ -326,7 +341,6 @@ export function initOnline(hooks: OnlineHooks) {
     }
     hooks.onOpen(o);
   };
-  $('btn-online').addEventListener('click', () => setOpen(!open));
   $('on-close').addEventListener('click', () => setOpen(false));
 
   function refresh() {
@@ -341,7 +355,11 @@ export function initOnline(hooks: OnlineHooks) {
     $('on-code-show').textContent = v.code;
     lobbyMsg.textContent = v.message;
     lobbyMsg.classList.toggle('warn', !!v.warn);
-    if (changed(players, [v.players, v.live])) players.replaceChildren(
+    clubPickers.forEach((sel, i) => {
+      if (document.activeElement !== sel) sel.value = String(v.clubs[i]);
+      sel.disabled = v.live;
+    });
+    if (changed(players, [v.players, v.live, teamName])) players.replaceChildren(
       ...v.players.map((p) => {
         const li = document.createElement('li');
         const dot = document.createElement('i');
@@ -349,7 +367,7 @@ export function initOnline(hooks: OnlineHooks) {
         const name = document.createElement('b');
         name.textContent = p.name + (p.you ? ' (you)' : '');
         const side = document.createElement('span');
-        side.textContent = (p.team === 0 ? 'HOME' : 'AWAY') + (!v.live && p.ready ? ' · ready' : '');
+        side.textContent = teamName[p.team] + (!v.live && p.ready ? ' · ready' : '');
         side.classList.toggle('rdy', !v.live && p.ready);
         li.append(dot, name, side);
         return li;

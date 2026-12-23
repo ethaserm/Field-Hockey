@@ -239,7 +239,7 @@ Each phase ends with a **playable build deployed to a URL you can open on your p
 | **8** | **Stadium, lighting & camera** ✅ | Stadium with a reacting crowd, LED boards, floodlights, big screens, wet turf, day/dusk/night, three match cameras, opening sweep, goal close-ups and slow-motion replays, graphics tiers. (Still to do: end-to-end camera, bloom) |
 | **9** | **Audio** ✅ | Full sound set rendered by our own script, crowd that follows the play (tension, oohs, roars, chants), theme music, positional sound, volume sliders. (Still to do: commentary) |
 | **10** | **Online multiplayer v2** ✅ | Teams up to 3 v 3 with side picking, quick match, who's online + invites, instant movement for guests (prediction), rejoin after a drop-out, name tags, quick chat, win record on the device. (Still to do: a hosted server so public-link players can connect, accounts, carrying on when the host leaves) |
-| **11** | **Presentation & modes** | Menus, teams and kits, intros, stats, Tournament mode, Training/skill games |
+| **11** | **Presentation & modes** ✅ | Main menu over a live AI match, 16 fictional clubs with kits, badges, ratings and squads, line-ups, match stats, an 8-club Cup, five skill games and free practice, pause menu, club choice online. (Left for later: a kit/team editor, a radar, longer seasons) |
 | **12** | **Polish pass** | Performance tuning per device tier, juice, bugs, accessibility, onboarding tutorial |
 | **13+** | **Stretch** | Pro mode (1 human = 1 player, up to 11v11 online), indoor hockey (6v6 variant), career/season mode, commentary, weather, replay sharing as clips for social |
 

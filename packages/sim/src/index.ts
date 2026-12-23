@@ -1339,6 +1339,22 @@ export class Sim {
     else this.beginSetPiece({ kind, team, x: 0, z: 0 });
   }
 
+  /** Training: only `ids` take part, and the ball is live on `on`'s stick at (x, z). */
+  openPlay(ids: readonly number[], on: number, x: number, z: number, facing = 0): void {
+    for (const p of this.players) if (!ids.includes(p.state.id)) p.state.off = 1e6;
+    this.placePlayer(on, x, z, facing);
+    this.players[on].state.ballSide = 1;
+    const fx = Math.cos(facing);
+    const fz = -Math.sin(facing);
+    this.resetBall(x + fx * TUNING.dribbleDistance - fz * TUNING.dribbleSide, z + fz * TUNING.dribbleDistance + fx * TUNING.dribbleSide);
+    this.setPiece = null;
+    this.corner = null;
+    this.stroke = null;
+    this.next = null;
+    this.phase = 'play';
+    this.setPossessor(on);
+  }
+
   private attemptSpot(team: TeamId) {
     return { kind: 'shootout' as const, team, x: attackDir(team) * (HALF_LENGTH - PITCH.line23), z: 0 };
   }

@@ -32,6 +32,27 @@ const LEVELS: Record<Difficulty, Level> = {
   hard: { think: 5, tackleRate: 0.07, aimNoise: 0.035, effort: 1, shotRange: 15 },
 };
 
+/** How good a club is, each 60 (weak) to 90 (strong); 75 plays exactly at the chosen difficulty. */
+export interface Rating { attack: number; defence: number; pace: number }
+const STEPS: Difficulty[] = ['easy', 'normal', 'hard'];
+
+/** The chosen difficulty, nudged up or down (by at most half a step) for a stronger or weaker club. */
+export function levelFor(difficulty: Difficulty, r: Rating): Level {
+  const base = STEPS.indexOf(difficulty);
+  const at = (rating: number, key: keyof Level) => {
+    const t = Math.max(-0.25, Math.min(2.25, base + ((rating - 75) / 15) * 0.5));
+    const i = Math.min(1, Math.max(0, Math.floor(t)));
+    return LEVELS[STEPS[i]][key] + (LEVELS[STEPS[i + 1]][key] - LEVELS[STEPS[i]][key]) * (t - i);
+  };
+  return {
+    think: Math.max(4, Math.round(at(r.attack, 'think'))),
+    tackleRate: at(r.defence, 'tackleRate'),
+    aimNoise: Math.max(0.02, at(r.attack, 'aimNoise')),
+    effort: Math.min(1, at(r.pace, 'effort')),
+    shotRange: at(r.attack, 'shotRange'),
+  };
+}
+
 type Button = 'pass' | 'shoot' | 'lift' | 'skill' | 'knock';
 
 interface Memory {
@@ -78,6 +99,7 @@ function laneGap(px: number, pz: number, ax: number, az: number, bx: number, bz:
 export class TeamAI {
   private readonly rng: () => number;
   private readonly mem = new Map<number, Memory>();
+  rating: Rating = { attack: 75, defence: 75, pace: 75 };
   /** Decision counts, for tuning and the debug overlay. */
   readonly stats = { shoot: 0, pass: 0, dribble: 0, skill: 0, noOption: 0 };
 
@@ -98,7 +120,7 @@ export class TeamAI {
   update(sim: Sim, out: Map<number, PlayerCommand>, skip: number | readonly number[] = -1): void {
     const humans = (typeof skip === 'number' ? [skip] : skip).filter((id) => id >= 0);
     const isHuman = (id: number) => humans.includes(id);
-    const lv = LEVELS[this.difficulty];
+    const lv = levelFor(this.difficulty, this.rating);
     const ball = sim.ballState();
     const dir = attackDir(this.team);
     const mine = sim.players.filter((p) => p.state.team === this.team && p.state.off <= 0);

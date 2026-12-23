@@ -10,7 +10,7 @@ const MODES: Record<CameraMode, { height: number; back: number; ahead: number; f
   close: { height: 8.2, back: 17.5, ahead: 1.8, fov: 31 },
   high: { height: 17, back: 21, ahead: 1, fov: 34 },
 };
-export const INTRO_SECONDS = 4.5;
+export const INTRO_SECONDS = 6;
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
@@ -104,6 +104,18 @@ export class CameraRig {
     this.fov(lerp(46, m.fov, e));
     this.look.set(lerp(x + 16, this.target.x, e), lerp(7.5, 0, e), lerp(-HALF_WIDTH - 12, this.target.z - m.ahead, e) * flip);
     this.camera.lookAt(this.look);
+  }
+
+  /** Behind the menus: a slow drift round the play. */
+  menu(ball: { x: number; z: number }, dt: number): void {
+    this.orbit += dt;
+    this.look.lerp(new THREE.Vector3(clamp(ball.x, -34, 34), 1, clamp(ball.z, -18, 18) * 0.7), 1 - Math.exp(-dt * 1.2));
+    this.target.set(this.look.x, 0, this.look.z);
+    const a = Math.PI / 2 + Math.sin(this.orbit * 0.07) * 0.9;
+    this.camera.position.set(this.look.x + Math.cos(a) * 19, 5.5 + Math.sin(this.orbit * 0.11) * 1.5, this.look.z + Math.sin(a) * 19);
+    this.fov(38);
+    // Look a little left, so the action sits beside the menu buttons.
+    this.camera.lookAt(this.look.x - 4, 1.2, this.look.z);
   }
 
   /** Replay angles: run alongside the ball, then cut to behind the goal. */
